@@ -1,4 +1,4 @@
-name: Card forward release preflight
+name: Card forward release verification
 on:
   push:
     branches: [ops/card-forward-preflight-20261204]
@@ -41,15 +41,8 @@ jobs:
           bindings=ver['resources']['bindings']
           assert any(b.get('type')=='d1' and b.get('name')=='DB' and b.get('id')==e['DB_ID'] for b in bindings)
           assert api(d)['name']==e['DB_NAME']
-          dt=datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(seconds=3)
-          ts=dt.strftime('%Y-%m-%dT%H:%M:%SZ')
-          path=d+'/time_travel/bookmark?'+urlencode({'timestamp':ts})
-          bookmark=api(path)['bookmark']
-          assert bookmark and api(path)['bookmark']==bookmark
-          print('verified point',ts,hashlib.sha256(bookmark.encode()).hexdigest(),flush=True)
-          rows=api(d+'/query',{'sql':'SELECT name FROM _migrations'})[0]['results']
-          files={p.name for p in pathlib.Path('packages/db/migrations').glob('*.sql')}
-          applied={r['name'] for r in rows}
-          print('missing baseline',sorted(files-applied),'unknown count',len(applied-files),flush=True)
-          assert applied==files
-          assert not api(d+'/query',{'sql':"SELECT name FROM sqlite_master WHERE name IN ('chat_forward_jobs','chat_forward_expiry')"})[0]['results']
+          rows=api(d+"/query",{"sql":"SELECT name FROM _migrations WHERE name = ?", "params":["050_chat_forward.sql"]})[0]["results"]
+          assert len(rows)==1
+          objects=api(d+"/query",{"sql":"SELECT name,type FROM sqlite_master WHERE name IN ('chat_forward_jobs','chat_forward_expiry')"})[0]["results"]
+          assert {(r["name"],r["type"]) for r in objects}=={("chat_forward_jobs","table"),("chat_forward_expiry","index")}
+          print("Verified migration 050 ledger, table, index and active binding.")
