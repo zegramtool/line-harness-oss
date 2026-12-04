@@ -54,7 +54,8 @@
     "046_admin_sessions.sql",
     "047_scheduled_messages.sql",
     "048_web_push.sql",
-    "049_ai_organize.sql"
+    "049_ai_organize.sql",
+    "050_chat_forward.sql"
   ],
-  "migrationCount": 55
+  "migrationCount": 56
 }

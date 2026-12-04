@@ -387,6 +387,7 @@ chats.get('/api/chats', async (c) => {
     let data = result.results.map((ch: Record<string, unknown>) => ({
       id: ch.id as string,
       friendId: ch.friend_id,
+      lineAccountId: ch.line_account_id,
       friendName: ch.display_name || '名前なし',
       friendPictureUrl: ch.picture_url || null,
       operatorId: ch.operator_id,
@@ -451,9 +452,9 @@ chats.get('/api/chats/:id', async (c) => {
     const createdAt = chatRow?.created_at ?? null;
 
     const friend = await c.env.DB
-      .prepare(`SELECT display_name, picture_url, line_user_id FROM friends WHERE id = ?`)
+      .prepare(`SELECT display_name, picture_url, line_user_id, line_account_id FROM friends WHERE id = ?`)
       .bind(resolvedFriendId)
-      .first<{ display_name: string | null; picture_url: string | null; line_user_id: string }>();
+      .first<{ display_name: string | null; picture_url: string | null; line_user_id: string; line_account_id: string | null }>();
 
     // 新しい1000件を取って昇順に戻す。LIMIT 200 ASC だと古い200件だけで broadcast/scenario 等の
     // 新しい push が欠落していた（Shu で 481件中 281件欠落のバグあり）。一覧側と同様に test 配信は除外。
@@ -464,7 +465,7 @@ chats.get('/api/chats/:id', async (c) => {
          FROM messages_log
          WHERE friend_id = ? AND (delivery_type IS NULL OR delivery_type != 'test')
            AND (source IS NULL OR source != 'inbox_ack')
-         ORDER BY created_at DESC LIMIT 1000`,
+         ORDER BY created_at DESC, rowid DESC LIMIT 1000`,
       )
       .bind(resolvedFriendId)
       .all();
@@ -482,6 +483,7 @@ chats.get('/api/chats/:id', async (c) => {
       data: {
         id: responseId,
         friendId: resolvedFriendId,
+        lineAccountId: friend?.line_account_id ?? null,
         friendName: friend?.display_name || '名前なし',
         friendPictureUrl: friend?.picture_url || null,
         operatorId,

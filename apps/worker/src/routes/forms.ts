@@ -614,8 +614,12 @@ forms.post('/api/forms/:id/submit', async (c) => {
           } else if (form.name === TACTEQ_FORM_NAME) {
             // TacTeQ: サマリー → 写真依頼 → 撮影見本 →（傷/劣化時）作業流れ案内＋PDF
             const { buildTacteqFormReplyMessages } = await import('../services/tacteq-form-reply.js');
+            const first = await db.prepare(
+              'SELECT id FROM form_submissions WHERE form_id = ? AND friend_id = ? ORDER BY rowid LIMIT 1',
+            ).bind(formId, friend.id).first<{ id: string }>();
             messages.push(
               ...buildTacteqFormReplyMessages({
+                firstInquiry: first?.id === submission.id,
                 displayName: friend.display_name ?? '',
                 submissionData: submissionData as Record<string, unknown>,
                 workerPublicUrl: apiOrigin,

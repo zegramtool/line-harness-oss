@@ -283,6 +283,19 @@ CREATE TABLE calendar_bookings (
   updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f', 'now', '+9 hours'))
 );
 
+CREATE TABLE chat_forward_jobs (
+  id TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  source_id TEXT NOT NULL REFERENCES friends(id) ON DELETE CASCADE,
+  target_id TEXT NOT NULL REFERENCES friends(id) ON DELETE CASCADE,
+  line_user_id TEXT NOT NULL,
+  account_id TEXT,
+  messages TEXT NOT NULL,
+  retry_keys TEXT NOT NULL,
+  accepted INTEGER NOT NULL DEFAULT 0,
+  expires INTEGER NOT NULL
+);
+
 CREATE TABLE chats (
   id            TEXT PRIMARY KEY,
   friend_id     TEXT NOT NULL REFERENCES friends (id) ON DELETE CASCADE,
@@ -912,6 +925,8 @@ CREATE INDEX ai_organize_messages_friend_instant ON messages_log (
 );
 
 CREATE UNIQUE INDEX ai_organize_one_active ON ai_organize_jobs((1)) WHERE status = 'ready';
+
+CREATE INDEX chat_forward_expiry ON chat_forward_jobs(expires);
 
 CREATE INDEX idx_ad_conversion_logs_friend ON ad_conversion_logs (friend_id);
 

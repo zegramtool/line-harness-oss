@@ -20,12 +20,14 @@ export class LineClient {
     method: string,
     path: string,
     body?: unknown,
+    retryKey?: string,
   ): Promise<{ data: unknown; headers: Headers }> {
     const url = `${LINE_API_BASE}${path}`;
 
     const options: RequestInit = {
       method,
       headers: {
+        ...(retryKey ? { 'X-Line-Retry-Key': retryKey } : {}),
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this.channelAccessToken}`,
       },
@@ -37,6 +39,9 @@ export class LineClient {
 
     const res = await fetch(url, options);
 
+    if (retryKey && res.status === 409 && res.headers.has('x-line-accepted-request-id')) {
+      return { data: undefined, headers: res.headers };
+    }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       throw new Error(
@@ -68,9 +73,9 @@ export class LineClient {
 
   // ─── Messaging ───────────────────────────────────────────────────────────
 
-  async pushMessage(to: string, messages: Message[]): Promise<unknown> {
+  async pushMessage(to: string, messages: Message[], retryKey?: string): Promise<unknown> {
     const body: PushMessageRequest = { to, messages };
-    const { data } = await this.request('POST', '/v2/bot/message/push', body);
+    const { data } = await this.request('POST', '/v2/bot/message/push', body, retryKey);
     return data;
   }
 
