@@ -556,11 +556,15 @@ friends.post('/api/friends/:id/messages', async (c) => {
 
     const { LineClient } = await import('@line-crm/line-sdk');
     // Resolve access token from friend's account (multi-account support)
+    let sendingAccountId: string | null = null;
     let accessToken = c.env.LINE_CHANNEL_ACCESS_TOKEN;
     if ((friend as unknown as Record<string, unknown>).line_account_id) {
       const { getLineAccountById } = await import('@line-crm/db');
       const account = await getLineAccountById(db, (friend as unknown as Record<string, unknown>).line_account_id as string);
-      if (account) accessToken = account.channel_access_token;
+      if (account) {
+        accessToken = account.channel_access_token;
+        sendingAccountId = account.id;
+      }
     }
     const lineClient = new LineClient(accessToken);
     const messageType = body.messageType ?? 'text';
@@ -579,10 +583,10 @@ friends.post('/api/friends/:id/messages', async (c) => {
     const logId = crypto.randomUUID();
     await db
       .prepare(
-        `INSERT INTO messages_log (id, friend_id, direction, message_type, content, broadcast_id, scenario_step_id, source, created_at)
-         VALUES (?, ?, 'outgoing', ?, ?, NULL, NULL, 'manual', ?)`,
+        `INSERT INTO messages_log (id, friend_id, direction, message_type, content, broadcast_id, scenario_step_id, source, line_account_id, created_at)
+         VALUES (?, ?, 'outgoing', ?, ?, NULL, NULL, 'manual', ?, ?)`,
       )
-      .bind(logId, friend.id, messageType, body.content, jstNow())
+      .bind(logId, friend.id, messageType, body.content, messageType === 'text' ? sendingAccountId : null, jstNow())
       .run();
 
     return c.json({ success: true, data: { messageId: logId } });

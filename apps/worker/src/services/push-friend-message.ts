@@ -10,16 +10,16 @@ export type LineImagePayload = {
 
 export const MAX_IMAGES_PER_PUSH = 5;
 
-export async function resolveFriendAccessToken(
+export async function resolveFriendChannel(
   db: D1Database,
   friend: { line_account_id?: string | null },
   defaultToken: string,
-): Promise<string> {
-  const accountId = (friend as { line_account_id?: string | null }).line_account_id;
-  if (!accountId) return defaultToken;
+) {
+  const accountId = friend.line_account_id;
+  if (!accountId) return { accessToken: defaultToken, accountId: null };
   const { getLineAccountById } = await import('@line-crm/db');
   const account = await getLineAccountById(db, accountId);
-  return account?.channel_access_token ?? defaultToken;
+  return { accessToken: account?.channel_access_token ?? defaultToken, accountId: account?.id ?? null };
 }
 
 export function parseImagePayloads(content: string): LineImagePayload[] {
@@ -86,14 +86,15 @@ export async function logOutgoingFriendMessage(
   messageType: string,
   content: string,
   source = 'manual',
+  accountId: string | null = null,
 ): Promise<string> {
   const logId = crypto.randomUUID();
   await db
     .prepare(
-      `INSERT INTO messages_log (id, friend_id, direction, message_type, content, broadcast_id, scenario_step_id, source, created_at)
-       VALUES (?, ?, 'outgoing', ?, ?, NULL, NULL, ?, ?)`,
+      `INSERT INTO messages_log (id, friend_id, direction, message_type, content, broadcast_id, scenario_step_id, source, line_account_id, created_at)
+       VALUES (?, ?, 'outgoing', ?, ?, NULL, NULL, ?, ?, ?)`,
     )
-    .bind(logId, friendId, messageType, content, source, jstNow())
+    .bind(logId, friendId, messageType, content, source, accountId, jstNow())
     .run();
   return logId;
 }
