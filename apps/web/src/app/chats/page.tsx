@@ -7,6 +7,7 @@ import { useAccount } from '@/contexts/account-context'
 import Header from '@/components/layout/header'
 import CcPromptButton from '@/components/cc-prompt-button'
 import FlexPreviewComponent from '@/components/flex-preview'
+import { ChatForward } from '@/components/chats/chat-forward'
 import FriendInfoSidebar from '@/components/chats/friend-info-sidebar'
 import ChatCustomerPanel from '@/components/chats/chat-customer-panel'
 import {
@@ -59,6 +60,7 @@ interface ChatMessage {
 }
 
 interface ChatDetail extends Chat {
+  lineAccountId?: string | null
   friendName: string
   friendPictureUrl: string | null
   messages?: ChatMessage[]
@@ -1534,6 +1536,8 @@ export default function ChatsPage() {
                 />
               )}
 
+              <ChatForward key={chatDetail.friendId} source={chatDetail.friendId} account={chatDetail.lineAccountId}
+                messages={chatDetail.messages ?? []} />
               {/* Messages — LINE-style chat bubbles */}
               <div ref={messagesScrollRef} className="flex-1 overflow-y-auto p-4 space-y-2" style={{ backgroundColor: '#7494C0' }}>
                 {(!chatDetail.messages || chatDetail.messages.length === 0) ? (
