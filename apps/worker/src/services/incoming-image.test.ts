@@ -45,6 +45,19 @@ describe('fetchAndStoreIncomingImage', () => {
     expect(result?.previewImageUrl).toBe(result?.originalContentUrl);
   });
 
+  test('大きな写真にはLINEから取得した小さいプレビューを保存する', async () => {
+    const r2 = makeR2Stub();
+    const result = await fetchAndStoreIncomingImage({
+      r2: r2 as unknown as R2Bucket, workerUrl: 'https://example.test', channelAccessToken: 'mock',
+      accountId: 'sample', messageId: '1', fetch: async url =>
+        new Response(new ArrayBuffer(String(url).endsWith('/preview') ? 100 : 2 * 1024 * 1024),
+          { headers: { 'Content-Type': 'image/jpeg' } }),
+    });
+    expect(r2.put).toHaveBeenCalledTimes(2);
+    expect(result?.previewImageUrl).not.toBe(result?.originalContentUrl);
+    expect(result?.previewImageUrl).toContain(String(r2.put.mock.calls[1][0]));
+  });
+
   test('Content API が非 200 を返したら null', async () => {
     const r2 = makeR2Stub();
     const fetchMock = vi.fn(async () => new Response(null, { status: 401 }));

@@ -48,6 +48,7 @@ import { reminders } from './routes/reminders.js';
 import { scoring } from './routes/scoring.js';
 import { templates } from './routes/templates.js';
 import { chats } from './routes/chats.js';
+import { chatForward } from './routes/chat-forward.js';
 import { scheduledMessages } from './routes/scheduled-messages.js';
 import { conversations } from './routes/conversations.js';
 // notifications ルート (notification_rules CRUD + notifications 一覧) は
@@ -175,6 +176,7 @@ app.route('/', reminders);
 app.route('/', scoring);
 app.route('/', templates);
 app.route('/', chats);
+app.route('/', chatForward);
 app.route('/', scheduledMessages);
 app.route('/', conversations);
 app.route('/', aiOrganize);
@@ -593,6 +595,7 @@ async function scheduled(
   // 以前はアカウントごとにループしていたが、アカウントフィルタなしのDBクエリで
   // 全アカウントの配信が各ループで重複実行されていたバグを修正
   const jobs = [];
+  jobs.push(env.DB.prepare('DELETE FROM chat_forward_jobs WHERE expires <= ?').bind(Date.now()).run());
   jobs.push(
     processStepDeliveries(env.DB, defaultLineClient, env.WORKER_URL),
     processScheduledBroadcasts(env.DB, defaultLineClient, env.WORKER_URL),

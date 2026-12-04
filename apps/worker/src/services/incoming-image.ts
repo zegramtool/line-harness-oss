@@ -77,5 +77,25 @@ export async function fetchAndStoreIncomingImage(
 
   const base = opts.workerUrl.replace(/\/$/, '');
   const url = `${base}/images/${key}`;
-  return { originalContentUrl: url, previewImageUrl: url };
+  let previewImageUrl = url;
+  if (data.byteLength > 1024 * 1024 && data.byteLength <= 10 * 1024 * 1024 &&
+      (ext === 'jpg' || ext === 'png')) {
+    try {
+      const preview = await fetcher(`${LINE_CONTENT_API_BASE}/${opts.messageId}/content/preview`, {
+        headers: { Authorization: `Bearer ${opts.channelAccessToken}` },
+      });
+      const mime = preview.headers.get('Content-Type')?.split(';')[0].trim();
+      if (preview.ok && (mime === 'image/jpeg' || mime === 'image/png')) {
+        const bytes = await preview.arrayBuffer();
+        if (bytes.byteLength > 0 && bytes.byteLength <= 1024 * 1024) {
+          const previewKey = `${crypto.randomUUID()}.${CONTENT_TYPE_TO_EXT[mime]}`;
+          await opts.r2.put(previewKey, bytes, { httpMetadata: { contentType: mime } });
+          previewImageUrl = `${base}/images/${previewKey}`;
+        }
+      }
+    } catch {
+      // Keep the original visible in the inbox even when LINE no longer has the thumbnail.
+    }
+  }
+  return { originalContentUrl: url, previewImageUrl };
 }

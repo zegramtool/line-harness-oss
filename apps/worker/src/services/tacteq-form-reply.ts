@@ -170,6 +170,7 @@ export function buildTacteqFormReplyMessages(opts: {
   displayName: string;
   submissionData: Record<string, unknown>;
   workerPublicUrl: string;
+  firstInquiry?: boolean;
 }): Message[] {
   const baseUrl = opts.workerPublicUrl.replace(/\/$/, '');
   const imageUrl = `${baseUrl}/images/${TACTEQ_ESTIMATE_PHOTO_GUIDE_R2_KEY}`;
@@ -180,7 +181,10 @@ export function buildTacteqFormReplyMessages(opts: {
   ];
 
   // 写真撮影のお願い → 撮影見本画像
-  messages.push(buildMessage('text', PHOTO_REQUEST_TEXT));
+  const cardRequest = opts.firstInquiry && opts.submissionData.customer_type === '業者様'
+    ? '\n\nスムーズにお見積りをご案内するため、お見積り用の写真とは別に、名刺の写真もこのトークにお送りください。お手元にない場合は、そのままご相談いただけます。'
+    : '';
+  messages.push(buildMessage('text', PHOTO_REQUEST_TEXT + cardRequest));
   messages.push(
     buildMessage('image', JSON.stringify({ originalContentUrl: imageUrl, previewImageUrl: imageUrl })),
   );

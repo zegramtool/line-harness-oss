@@ -28,6 +28,18 @@ describe('buildTacteqFormReplyMessages', () => {
     workerPublicUrl: 'https://example.workers.dev',
   };
 
+  test.each([
+    ['業者様', true, true], ['個人様', true, false], ['業者様', false, false],
+  ] as const)('お客様区分 %s、初回 %s の名刺依頼', (customer_type, firstInquiry, expected) => {
+    const messages = buildTacteqFormReplyMessages({ ...base, firstInquiry,
+      submissionData: { customer_type, consultation_type: '傷の修繕' } });
+    expect(messages).toHaveLength(5);
+    const request = messages[1].type === 'text' ? messages[1].text : '';
+    expect(request).toContain(PHOTO_REQUEST_TEXT);
+    expect(request.includes('名刺')).toBe(expected);
+    expect(request.includes('そのままご相談')).toBe(expected);
+  });
+
   test('傷の修繕では写真依頼の次に案内テキスト＋PDF（計5通）', () => {
     const messages = buildTacteqFormReplyMessages({
       ...base,
