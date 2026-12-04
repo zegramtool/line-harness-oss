@@ -46,3 +46,8 @@ jobs:
           objects=api(d+"/query",{"sql":"SELECT name,type FROM sqlite_master WHERE name IN ('chat_forward_jobs','chat_forward_expiry')"})[0]["results"]
           assert {(r["name"],r["type"]) for r in objects}=={("chat_forward_jobs","table"),("chat_forward_expiry","index")}
           print("Verified migration 050 ledger, table, index and active binding.")
+
+          assert page["deployment_trigger"]["metadata"]["commit_hash"]=="4c03f43eff9cf67d62a0e8016f12e79a46a1798b"
+          assert versions[0]["version_id"]=="5e35e33e-57e1-4c14-ba0e-f78dfcbf5c1e"
+          point=api(d+"/time_travel/bookmark?"+urlencode({"timestamp":"2026-12-04T06:39:34Z"}))["bookmark"]
+          assert hashlib.sha256(point.encode()).hexdigest()=="7efe6cac432802132bbe1df3fe379f8eaea341c78d2117243e417825b1352d32"
