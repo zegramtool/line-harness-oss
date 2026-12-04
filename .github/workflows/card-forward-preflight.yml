@@ -1,0 +1,55 @@
+name: Card forward release preflight
+on:
+  push:
+    branches: [ops/card-forward-preflight-20261204]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'zegramtool/line-harness-oss'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify rollback metadata and migration ledger
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DB_ID: ${{ secrets.D1_DATABASE_ID }}
+          DB_NAME: ${{ secrets.D1_DATABASE_NAME }}
+          WORKER: ${{ vars.WORKER_NAME }}
+          PAGES: ${{ vars.PAGES_PROJECT_NAME }}
+        shell: python
+        run: |
+          import os, json, urllib.request, pathlib, datetime, hashlib
+          from urllib.parse import urlencode
+          e=os.environ
+          base='https://api.cloudflare.com/client/v4/accounts/'+e['CF_ACCOUNT']
+          def api(path, payload=None):
+              req=urllib.request.Request(base+path, headers={'Authorization':'Bearer '+e['CF_TOKEN'],'Content-Type':'application/json'}, data=json.dumps(payload).encode() if payload else None)
+              with urllib.request.urlopen(req) as response:
+                  data=json.load(response)
+              assert data['success']
+              return data['result']
+          d='/d1/database/'+e['DB_ID']
+          w='/workers/scripts/'+e['WORKER']
+          page=api('/pages/projects/'+e['PAGES'])['canonical_deployment']
+          print('pages',page['id'],page['deployment_trigger']['metadata']['commit_hash'],flush=True)
+          versions=api(w+'/deployments')['deployments'][0]['versions']
+          print('versions',versions,flush=True)
+          assert len(versions)==1 and versions[0]['percentage']==100
+          ver=api(w+'/versions/'+versions[0]['version_id'])
+          bindings=ver['resources']['bindings']
+          assert any(b.get('type')=='d1' and b.get('name')=='DB' and b.get('id')==e['DB_ID'] for b in bindings)
+          assert api(d)['name']==e['DB_NAME']
+          dt=datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(seconds=3)
+          ts=dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+          path=d+'/time_travel/bookmark?'+urlencode({'timestamp':ts})
+          bookmark=api(path)['bookmark']
+          assert bookmark and api(path)['bookmark']==bookmark
+          print('verified point',ts,hashlib.sha256(bookmark.encode()).hexdigest(),flush=True)
+          rows=api(d+'/query',{'sql':'SELECT name FROM _migrations'})[0]['results']
+          files={p.name for p in pathlib.Path('packages/db/migrations').glob('*.sql')}
+          applied={r['name'] for r in rows}
+          print('missing baseline',sorted(files-applied),'unknown count',len(applied-files),flush=True)
+          assert applied==files
+          assert not api(d+'/query',{'sql':"SELECT name FROM sqlite_master WHERE name IN ('chat_forward_jobs','chat_forward_expiry')"})[0]['results']
