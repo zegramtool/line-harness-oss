@@ -17,7 +17,7 @@ import {
   logOutgoingFriendImages,
   parseImagePayloads,
   pushMessageToFriend,
-  resolveFriendAccessToken,
+  resolveFriendChannel,
 } from './push-friend-message.js';
 
 export type DeliverScheduledResult = 'sent' | 'skipped' | 'failed';
@@ -41,7 +41,7 @@ async function sendScheduledRow(
     throw new Error('Friend not found');
   }
 
-  const accessToken = await resolveFriendAccessToken(db, friend, defaultAccessToken);
+  const { accessToken, accountId } = await resolveFriendChannel(db, friend, defaultAccessToken);
   const lineClient = new LineClient(accessToken);
 
   await pushMessageToFriend(
@@ -56,7 +56,7 @@ async function sendScheduledRow(
     const images = parseImagePayloads(item.message_content);
     await logOutgoingFriendImages(db, friend.id, images, source);
   } else {
-    await logOutgoingFriendMessage(db, friend.id, item.message_type, item.message_content, source);
+    await logOutgoingFriendMessage(db, friend.id, item.message_type, item.message_content, source, item.message_type === 'text' ? accountId : null);
   }
 
   const now = jstNow();

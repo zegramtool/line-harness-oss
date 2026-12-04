@@ -49,6 +49,6 @@ test('dedicated authentication cannot select another scope, log in as staff or s
   expect((await read(path, auth, 'POST')).status).toBe(400);
   for (const header of [auth, 'Bearer ' + token]) {
     expect((await read('/api/line-accounts', header)).status).toBe(401);
-    expect((await read('/api/chats/one/messages', header, 'POST')).status).toBe(401);
+    expect((await read('/api/chats/one/send', header, 'POST')).status).toBe(401);
   }
 });
