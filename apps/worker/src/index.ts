@@ -85,6 +85,8 @@ import adminUpdate from './routes/admin-update.js';
 import { aiOrganize } from './routes/ai-organize.js';
 import type { AiBindings } from './services/ai-organize-model.js';
 
+import { summaryReader } from './routes/summary-reader.js';
+
 export type Env = {
   Bindings: AiBindings & {
     DB: D1Database;
@@ -93,6 +95,7 @@ export type Env = {
     LINE_CHANNEL_SECRET: string;
     LINE_CHANNEL_ACCESS_TOKEN: string;
     API_KEY: string;
+    SUMMARY_READER_CONFIG?: string;
     LEGACY_API_KEY?: string;
     LIFF_URL: string;
     LINE_CHANNEL_ID: string;
@@ -148,6 +151,8 @@ app.use('*', cors({
 
 // Rate limiting — runs before auth to block abuse early
 app.use('*', rateLimitMiddleware);
+
+app.route('/api/summary-reader', summaryReader);
 
 // Auth middleware — skips /webhook and /docs automatically
 app.use('*', authMiddleware);
