@@ -3,6 +3,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { parseStickerMessageContent, stickerFallback } from '@line-crm/shared'
 import { api, fetchApi, type ScheduledChatMessage } from '@/lib/api'
+import TemplatePicker from '@/components/chats/template-picker'
+import { hasTemplateVariables, insertTemplateText } from '@/lib/chat-templates'
 import { useAccount } from '@/contexts/account-context'
 import Header from '@/components/layout/header'
 import CcPromptButton from '@/components/cc-prompt-button'
@@ -518,7 +520,7 @@ function DirectMessagePanel({ friendId, friend, onBack, onSent }: {
 }
 
 export default function ChatsPage() {
-  const { selectedAccountId } = useAccount()
+  const { selectedAccountId, loading: accountLoading } = useAccount()
   const unreadCount = useUnreadCount()
   const [chats, setChats] = useState<Chat[]>([])
   const [allFriends, setAllFriends] = useState<FriendItem[]>([])
@@ -648,7 +650,11 @@ export default function ChatsPage() {
     }
   }, [showLoadingIndicator, loadingSeconds])
 
+  // Ignore late responses from an earlier account or filter.
+  const listRequest = useRef(0)
   const loadChats = useCallback(async () => {
+    if (accountLoading) return
+    const request = ++listRequest.current
     setLoading(true)
     setError('')
     try {
@@ -657,29 +663,34 @@ export default function ChatsPage() {
       if (selectedAccountId) params.accountId = selectedAccountId
       if (unansweredOnly) params.unansweredOnly = true
       const chatRes = await api.chats.list(params)
-      if (chatRes.success) {
+      if (request === listRequest.current && chatRes.success) {
         setChats(chatRes.data as unknown as Chat[])
         notifyUnreadCountMayHaveChanged()
       }
     } catch {
-      setError('チャットの読み込みに失敗しました。もう一度お試しください。')
+      if (request === listRequest.current) setError('チャットの読み込みに失敗しました。もう一度お試しください。')
     } finally {
-      setLoading(false)
+      if (request === listRequest.current) setLoading(false)
     }
-  }, [statusFilter, selectedAccountId, unansweredOnly])
+  }, [accountLoading, statusFilter, selectedAccountId, unansweredOnly])
 
   // Friends list (for the "new direct message" modal) — loaded lazily in the background
   // Previously fetched 800 friends in parallel with chats, which blocked the initial render.
-  const loadAllFriends = useCallback(async () => {
-    try {
-      const friendRes = await api.friends.list({ accountId: selectedAccountId || undefined, limit: '800' })
-      if (friendRes.success) {
-        setAllFriends((friendRes.data as unknown as { items: FriendItem[] }).items)
-      }
-    } catch { /* silent */ }
-  }, [selectedAccountId])
-
-  useEffect(() => { void loadAllFriends() }, [loadAllFriends])
+  useEffect(() => {
+    if (accountLoading) return
+    let cancelled = false
+    setAllFriends([])
+    const loadAllFriends = async () => {
+      try {
+        const friendRes = await api.friends.list({ accountId: selectedAccountId || undefined, limit: '800' })
+        if (!cancelled && friendRes.success) {
+          setAllFriends((friendRes.data as unknown as { items: FriendItem[] }).items)
+        }
+      } catch { /* silent */ }
+    }
+    void loadAllFriends()
+    return () => { cancelled = true }
+  }, [accountLoading, selectedAccountId])
 
   // Load/save sendMode preference (guarded — privacy-restricted browsers throw)
   useEffect(() => {
@@ -1054,8 +1065,10 @@ export default function ChatsPage() {
 
   const handleStatusUpdate = async (newStatus: Chat['status']): Promise<boolean> => {
     if (!selectedChatId) return false
+    const scope = chatScopeRef.current
     try {
       const res = await api.chats.update(selectedChatId, { status: newStatus })
+      if (scope !== chatScopeRef.current) return false
       if (!res.success) {
         setError((res as { error?: string }).error ?? 'ステータスの更新に失敗しました。')
         return false
@@ -1067,6 +1080,7 @@ export default function ChatsPage() {
       notifyUnreadCountMayHaveChanged()
       return true
     } catch {
+      if (scope !== chatScopeRef.current) return false
       setError('ステータスの更新に失敗しました。')
       return false
     }
@@ -1075,8 +1089,10 @@ export default function ChatsPage() {
   const handleSaveNotes = async (): Promise<boolean> => {
     if (!selectedChatId) return false
     setSavingNotes(true)
+    const scope = chatScopeRef.current
     try {
       const res = await api.chats.update(selectedChatId, { notes })
+      if (scope !== chatScopeRef.current) return false
       if (!res.success) {
         setError((res as { error?: string }).error ?? 'メモの保存に失敗しました。')
         return false
@@ -1087,6 +1103,7 @@ export default function ChatsPage() {
       )
       return true
     } catch {
+      if (scope !== chatScopeRef.current) return false
       setError('メモの保存に失敗しました。')
       return false
     } finally {
@@ -1191,6 +1208,23 @@ export default function ChatsPage() {
       }
     }
   }
+
+  const handleInsertTemplate = (el: HTMLTextAreaElement | null, text: string) => {
+    if (!el || sending) return
+    const { value, cursor } = insertTemplateText(messageContent, text, el.selectionStart, el.selectionEnd)
+    setMessageContent(value)
+    requestAnimationFrame(() => {
+      if (!el.isConnected) return
+      el.focus()
+      el.setSelectionRange(cursor, cursor)
+    })
+  }
+
+  const templateWarning = hasTemplateVariables(messageContent) && (
+    <p role="status" className="mb-2 rounded-md bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+      {'{{name}} などの変数は自動で置き換わりません。送信前に書き換えてください。'}
+    </p>
+  )
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     // IME変換確定のEnterでは送信しない
@@ -1426,6 +1460,7 @@ export default function ChatsPage() {
           {selectedFriendId && !selectedChatId ? (
             /* Direct message to friend without existing chat */
             <DirectMessagePanel
+              key={selectedFriendId}
               friendId={selectedFriendId}
               friend={allFriends.find((f) => f.id === selectedFriendId) || null}
               onBack={() => setSelectedFriendId(null)}
@@ -1835,7 +1870,8 @@ export default function ChatsPage() {
                     onAddClick={() => imageInputRef.current?.click()}
                   />
                 ) : null}
-                <div className="flex items-end gap-1">
+                {templateWarning}
+                <div className="relative flex items-end gap-1">
                   <button
                     type="button"
                     onClick={() => imageInputRef.current?.click()}
@@ -1858,6 +1894,7 @@ export default function ChatsPage() {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M13 3v5h5" />
                     </svg>
                   </button>
+                  <TemplatePicker disabled={sending} onInsert={(text) => handleInsertTemplate(mobileTextareaRef.current, text)} />
                   <textarea
                     ref={mobileTextareaRef}
                     rows={1}
@@ -1878,7 +1915,7 @@ export default function ChatsPage() {
                     onBlur={() => setIsMessageInputFocused(false)}
                     placeholder="メッセージ"
                     enterKeyHint="send"
-                    className="flex-1 text-base leading-snug border-0 rounded-3xl px-4 py-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-green-500/40 resize-none max-h-32 min-h-[44px]"
+                    className="min-w-0 flex-1 text-base leading-snug border-0 rounded-3xl px-4 py-2.5 bg-white focus:outline-none focus:ring-2 focus:ring-green-500/40 resize-none max-h-32 min-h-[44px]"
                   />
                   <button
                     type="button"
@@ -1993,7 +2030,9 @@ export default function ChatsPage() {
                     </div>
                   )}
                 </div>
-                <div className="flex items-end gap-2">
+                {templateWarning}
+                <div className="relative flex items-end gap-2">
+                  <TemplatePicker disabled={sending} onInsert={(text) => handleInsertTemplate(textareaRef.current, text)} />
                   <textarea
                     ref={textareaRef}
                     rows={2}
