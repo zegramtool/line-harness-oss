@@ -1,0 +1,93 @@
+name: Wallpaper release preflight
+on:
+  push:
+    branches: [ops/wallpaper-preflight-20261223]
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'zegramtool/line-harness-oss'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture pre-release state and rollback metadata
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DB_ID: ${{ secrets.D1_DATABASE_ID }}
+          DB_NAME: ${{ secrets.D1_DATABASE_NAME }}
+          WORKER: ${{ vars.WORKER_NAME }}
+          PAGES: ${{ vars.PAGES_PROJECT_NAME }}
+        shell: python
+        run: |
+          import os, json, urllib.request, pathlib, datetime, hashlib
+          from urllib.parse import urlencode
+          e = os.environ
+          base = 'https://api.cloudflare.com/client/v4/accounts/' + e['CF_ACCOUNT']
+          def api(path, payload=None):
+              req = urllib.request.Request(
+                  base + path,
+                  headers={'Authorization': 'Bearer ' + e['CF_TOKEN'], 'Content-Type': 'application/json'},
+                  data=json.dumps(payload).encode() if payload is not None else None,
+              )
+              with urllib.request.urlopen(req) as resp:
+                  data = json.load(resp)
+              assert data.get('success'), f'API failed for {path}'
+              return data['result']
+
+          d = '/d1/database/' + e['DB_ID']
+          w = '/workers/scripts/' + e['WORKER']
+
+          page = api('/pages/projects/' + e['PAGES'])['canonical_deployment']
+          print('PAGES_ID:', page['id'])
+          print('PAGES_COMMIT:', page['deployment_trigger']['metadata']['commit_hash'])
+          print('PAGES_CREATED_ON:', page.get('created_on'))
+          print('PAGES_URL:', page.get('url'))
+
+          dep = api(w + '/deployments')['deployments'][0]
+          versions = dep['versions']
+          print('WORKER_DEPLOYED_ON:', dep.get('created_on'))
+          print('WORKER_VERSIONS:', json.dumps(versions))
+          assert len(versions) == 1 and versions[0]['percentage'] == 100
+
+          ver = api(w + '/versions/' + versions[0]['version_id'])
+          print('WORKER_VERSION_CREATED_ON:', ver.get('metadata', {}).get('created_on'))
+          bindings = ver['resources']['bindings']
+          assert any(b.get('type') == 'd1' and b.get('name') == 'DB' and b.get('id') == e['DB_ID'] for b in bindings)
+          assert api(d)['name'] == e['DB_NAME']
+
+          plain_names = sorted(b['name'] for b in bindings if b.get('type') == 'plain_text')
+          secret_names = sorted(b['name'] for b in bindings if b.get('type') == 'secret_text')
+          ai_plain = {b['name']: b.get('text') for b in bindings if b.get('type') == 'plain_text' and b['name'].startswith('AI_ORGANIZE_')}
+          print('WORKER_PLAIN_VAR_NAMES:', json.dumps(plain_names))
+          print('WORKER_SECRET_NAMES:', json.dumps(secret_names))
+          print('WORKER_AI_ORGANIZE_VARS:', json.dumps(ai_plain, sort_keys=True))
+
+          dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=3)
+          ts = dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+          bm_path = d + '/time_travel/bookmark?' + urlencode({'timestamp': ts})
+          bm1 = api(bm_path)['bookmark']
+          bm2 = api(bm_path)['bookmark']
+          assert bm1 and bm1 == bm2
+          print('D1_TIME_TRAVEL_TS:', ts)
+          print('D1_BOOKMARK_SHA256:', hashlib.sha256(bm1.encode()).hexdigest())
+
+          rows = api(d + '/query', {'sql': 'SELECT name FROM _migrations'})[0]['results']
+          files = {p.name for p in pathlib.Path('packages/db/migrations').glob('*.sql')}
+          applied = {r['name'] for r in rows}
+          print('MIGRATIONS_COUNT:', len(applied), 'MATCHES_REPO:', applied == files, 'DIFF_MISSING:', sorted(files - applied))
+
+          job_counts = api(d + '/query', {'sql': 'SELECT status, COUNT(*) AS cnt FROM ai_organize_jobs GROUP BY status'})[0]['results']
+          active_jobs = api(d + '/query', {'sql': "SELECT id, status, created_at, expires_at, period FROM ai_organize_jobs WHERE status IN ('preview','ready') ORDER BY created_at DESC"})[0]['results']
+          active_items = api(d + '/query', {'sql': "SELECT status, COUNT(*) AS cnt FROM ai_organize_items WHERE job_id IN (SELECT id FROM ai_organize_jobs WHERE status IN ('preview','ready')) GROUP BY status"})[0]['results']
+          budgets = api(d + '/query', {'sql': 'SELECT period, limit_microusd, reserved_microusd, spent_microusd FROM ai_organize_budgets ORDER BY period DESC LIMIT 3'})[0]['results']
+          print('AI_ORGANIZE_JOB_COUNTS:', json.dumps(job_counts))
+          print('AI_ORGANIZE_ACTIVE_JOBS:', json.dumps(active_jobs))
+          print('AI_ORGANIZE_ACTIVE_ITEMS:', json.dumps(active_items))
+          print('AI_ORGANIZE_BUDGETS:', json.dumps(budgets))
+
+          form_rows = api(d + '/query', {'sql': "SELECT id, name, description, updated_at, json_array_length(fields) AS field_count FROM forms WHERE name = 'TacTeQ お問い合わせ'"})[0]['results']
+          print('TACTEQ_FORM_META:', json.dumps(form_rows, ensure_ascii=False))
+
+          notion_rows = api(d + '/query', {'sql': "SELECT key, updated_at, (value = '14b79bcd-c6ae-457f-a880-7128439d42ac') AS matches_config FROM account_settings WHERE key = 'tacteq_notion_database_id'"})[0]['results']
+          print('NOTION_SETTING_META:', json.dumps(notion_rows))
