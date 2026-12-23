@@ -24,8 +24,8 @@ PC（HttpOnly Cookie）でもスマホ（iPhone / Android Safari の Bearer セ�
    （例: `https://tacteq-line.tacteq-re-a2f.workers.dev/auth/google/callback`）
 6. 作成後に表示される **クライアント ID** と **クライアント シークレット** をメモする。
 
-### ステップ2: Cloudflare Worker の Secret に登録する
-以下の環境変数（Secret）を Worker に登録します：
+### ステップ2: GitHub Secrets に登録して Worker へ反映する
+GitHub リポジトリの「Settings → Secrets and variables → Actions → Repository secrets」に以下を登録し、Actions から **Deploy Cloudflare Worker** を実行すると自動で Cloudflare Worker へ反映されます：
 
 | 変数名 | 内容 | 必須 |
 |---|---|---|
