@@ -13,6 +13,16 @@ const NOTION_FIELD_MAP: Record<string, string> = {
   今回のご相談: 'consultation_type',
   対象箇所: 'target_areas',
   '対象箇所（詳細）': 'target_area_detail',
+  '壁紙のご希望の仕上がり・ご予算': 'wallpaper_finish_preference',
+  '壁紙のメーカー・品番': 'wallpaper_model_known',
+  '壁紙のメーカー・品番（詳細）': 'wallpaper_model_number',
+  '予備の壁紙（キープクロス）': 'wallpaper_spare_available',
+  '採取候補① 引き戸の裏にある壁': 'wallpaper_source_sliding_door',
+  '採取候補② 物入れの天井': 'wallpaper_source_closet_ceiling',
+  '採取候補③ トイレなどの壁・天井': 'wallpaper_source_toilet_wall',
+  傷の大きさ: 'wallpaper_damage_size',
+  大体の壁の幅: 'wallpaper_wall_width',
+  天井までの高さ: 'wallpaper_ceiling_height',
   お客様区分: 'customer_type',
   お住まいの種類: 'housing_type',
   '原因は？': 'damage_cause',
@@ -121,6 +131,38 @@ function buildProperties(opts: {
   return properties;
 }
 
+const WALLPAPER_NOTION_PROPERTIES = new Set([
+  '壁紙のご希望の仕上がり・ご予算',
+  '壁紙のメーカー・品番',
+  '壁紙のメーカー・品番（詳細）',
+  '予備の壁紙（キープクロス）',
+  '採取候補① 引き戸の裏にある壁',
+  '採取候補② 物入れの天井',
+  '採取候補③ トイレなどの壁・天井',
+  '傷の大きさ',
+  '大体の壁の幅',
+  '天井までの高さ',
+]);
+
+async function postNotionPage(
+  databaseId: string,
+  notionToken: string,
+  properties: Record<string, unknown>,
+): Promise<Response> {
+  return fetch('https://api.notion.com/v1/pages', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${notionToken.trim()}`,
+      'Notion-Version': NOTION_API_VERSION,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      parent: { database_id: normalizeDatabaseId(databaseId) },
+      properties,
+    }),
+  });
+}
+
 /** TacTeQ フォーム送信を Notion データベースにバックアップ */
 export async function backupTacteqFormToNotion(
   db: D1Database,
@@ -159,18 +201,26 @@ export async function backupTacteqFormToNotion(
     adminPublicUrl: opts.adminPublicUrl,
   });
 
-  const res = await fetch('https://api.notion.com/v1/pages', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${notionToken.trim()}`,
-      'Notion-Version': NOTION_API_VERSION,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      parent: { database_id: normalizeDatabaseId(databaseId) },
-      properties,
-    }),
-  });
+  let res = await postNotionPage(databaseId, notionToken, properties);
+
+  // Notion DB のスキーマ同期（pnpm tacteq:sync-notion-schema）前に壁紙項目が送信された場合でも、
+  // 既存列だけでフォールバック保存して送信バックアップ欠損を防ぐ。
+  if (res.status === 400) {
+    const body = await res.text();
+    const hasWallpaperProps = Object.keys(properties).some((k) => WALLPAPER_NOTION_PROPERTIES.has(k));
+    if (hasWallpaperProps && body.includes('is not a property that exists')) {
+      console.warn(
+        'Notion backup: wallpaper properties missing on DB; retrying without them. Run `pnpm tacteq:sync-notion-schema`.',
+      );
+      const fallbackProps = Object.fromEntries(
+        Object.entries(properties).filter(([k]) => !WALLPAPER_NOTION_PROPERTIES.has(k)),
+      );
+      res = await postNotionPage(databaseId, notionToken, fallbackProps);
+    } else {
+      console.error('Notion backup failed:', res.status, body);
+      return { ok: false, error: `Notion API ${res.status}: ${body}` };
+    }
+  }
 
   if (!res.ok) {
     const body = await res.text();

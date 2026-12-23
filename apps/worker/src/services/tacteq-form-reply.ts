@@ -1,7 +1,15 @@
 import type { Message } from '@line-crm/line-sdk';
-import { formatTargetAreasStringForDisplay } from '../client/tacteq-inquiry-fields.js';
+import {
+  formatTargetAreasStringForDisplay,
+  hasNonWallpaperAreas,
+  isWallpaperSubmissionData,
+  TACTEQ_FIELD_LABELS,
+  TACTEQ_FIELD_ORDER,
+} from '../client/tacteq-inquiry-fields.js';
 import { buildPdfLinkFlex } from './pdf-flex-message.js';
 import { buildMessage } from './step-delivery.js';
+
+export { TACTEQ_FIELD_LABELS };
 
 export const TACTEQ_ESTIMATE_PHOTO_GUIDE_R2_KEY = 'welcome-estimate-photo-guide.png';
 
@@ -17,66 +25,24 @@ export function shouldSendRepairFlowPdf(consultationType: unknown): boolean {
   return (TACTEQ_REPAIR_FLOW_PDF_CONSULTATION_TYPES as readonly string[]).includes(value);
 }
 
-export const TACTEQ_FIELD_LABELS: Record<string, string> = {
-  consultation_type: '今回のご相談',
-  target_areas: '対象箇所',
-  target_area_detail: '対象箇所（詳細）',
-  customer_type: 'お客様区分',
-  housing_type: 'お住まいの種類',
-  damage_cause: '原因は？',
-  under_construction: '工事中の物件',
-  customer_name: 'お名前',
-  furigana: 'フリガナ',
-  postal_code: '郵便番号',
-  address: '住所',
-  city: '物件の所在地',
-  primary_purpose: '一番の目的',
-  deadline_preference: 'ご希望の完了期日',
-  specific_deadline_date: '具体的な希望日',
-  work_schedule_notes: '作業希望日・不可日',
-  request_preference: 'ご要望',
-  budget_sense: 'ご予算感',
-  first_time_repair: 'お見積り・リペアは初めて',
-  noticed_since: '気になり始めた時期',
-  contact_method: 'ご希望の連絡手段',
-  phone: 'お電話番号',
-  email: 'メールアドレス',
-  fire_insurance: '火災保険の使用',
-  privacy_consent: '個人情報同意',
-};
-
-const FIELD_ORDER = [
-  'consultation_type',
-  'target_areas',
-  'target_area_detail',
-  'customer_type',
-  'housing_type',
-  'damage_cause',
-  'under_construction',
-  'customer_name',
-  'furigana',
-  'postal_code',
-  'address',
-  'city',
-  'primary_purpose',
-  'deadline_preference',
-  'specific_deadline_date',
-  'work_schedule_notes',
-  'request_preference',
-  'budget_sense',
-  'first_time_repair',
-  'noticed_since',
-  'contact_method',
-  'phone',
-  'email',
-  'fire_insurance',
-] as const;
-
 export const PHOTO_REQUEST_TEXT = `お問い合わせありがとうございます。受け付けました。
 
 続いて、お見積り用の写真（①アップ ②約50cm ③全景）をこのLINEに送ってください。
 動画を送っていただけると状況がより分かりやすく、大変ありがたいです。
 👇参考画像の通りに撮影をお願いいたします。`;
+
+export const WALLPAPER_PHOTO_GUIDE_BLOCK = `【必須】対象の壁全体（床から天井まで・左右の壁の端まで）が写った写真
+加えて、穴・キズのアップ、品番ラベル、予備の壁紙や候補場所の写真（ある場合）もお送りください。
+
+※ 部分補修は色差や継ぎ目が残る場合があります。現地の状態を確認して判断します。
+※ 壁紙を切ったり剥がしたりする必要はありません。`;
+
+export const WALLPAPER_PHOTO_REQUEST_TEXT = `お問い合わせありがとうございます。受け付けました。
+
+続いて、お見積り用の写真をこのLINEに送ってください。
+${WALLPAPER_PHOTO_GUIDE_BLOCK}
+動画を送っていただけると状況がより分かりやすく、大変ありがたいです。
+👇撮影時の距離感などは参考画像もご活用ください。`;
 
 /** 傷・劣化相談時、作業フロー PDF の直前に送る案内文 */
 export const REPAIR_FLOW_INTRO_TEXT = '作業の流れはこちらです。';
@@ -105,7 +71,7 @@ function normalizeSubmissionData(data: Record<string, unknown>): Record<string, 
 function buildSummaryRows(data: Record<string, unknown>) {
   const normalized = normalizeSubmissionData(data);
   const rows: Array<{ label: string; value: string }> = [];
-  for (const key of FIELD_ORDER) {
+  for (const key of TACTEQ_FIELD_ORDER) {
     const value = normalized[key];
     if (value === undefined || value === null || value === '') continue;
     rows.push({
@@ -165,6 +131,16 @@ function buildInquirySummaryFlex(displayName: string, data: Record<string, unkno
   };
 }
 
+function buildPhotoRequestText(submissionData: Record<string, unknown>): string {
+  if (!isWallpaperSubmissionData(submissionData)) {
+    return PHOTO_REQUEST_TEXT;
+  }
+  if (hasNonWallpaperAreas(submissionData)) {
+    return `${PHOTO_REQUEST_TEXT}\n\n【クロス・壁紙補修の写真について】\n${WALLPAPER_PHOTO_GUIDE_BLOCK}`;
+  }
+  return WALLPAPER_PHOTO_REQUEST_TEXT;
+}
+
 /** TacTeQ フォーム送信後にトークへ送るメッセージ群 */
 export function buildTacteqFormReplyMessages(opts: {
   displayName: string;
@@ -184,7 +160,7 @@ export function buildTacteqFormReplyMessages(opts: {
   const cardRequest = opts.firstInquiry && opts.submissionData.customer_type === '業者様'
     ? '\n\nスムーズにお見積りをご案内するため、お見積り用の写真とは別に、名刺の写真もこのトークにお送りください。お手元にない場合は、そのままご相談いただけます。'
     : '';
-  messages.push(buildMessage('text', PHOTO_REQUEST_TEXT + cardRequest));
+  messages.push(buildMessage('text', buildPhotoRequestText(opts.submissionData) + cardRequest));
   messages.push(
     buildMessage('image', JSON.stringify({ originalContentUrl: imageUrl, previewImageUrl: imageUrl })),
   );

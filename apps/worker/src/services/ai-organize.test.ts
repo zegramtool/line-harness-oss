@@ -85,7 +85,8 @@ describe('manual AI organize — synthetic data, real SQLite, mocked provider', 
     expect(aiSettings(gemini).enabled).toBe(false);
     expect(aiSettings({ ...gemini, OPENAI_API_KEY: 'synthetic-openai-key' }).enabled).toBe(false);
     const paid = { ...gemini, AI_ORGANIZE_GEMINI_PAID_CONFIRMED: 'true' };
-    expect(aiSettings(paid)).toMatchObject({ enabled: true, model: 'gemini-2.5-flash-lite', inputPrice: 0.10, outputPrice: 0.40 });
+    expect(aiSettings(paid)).toMatchObject({ enabled: true, model: 'gemini-3.5-flash-lite', inputPrice: 0.30, outputPrice: 2.50 });
+    expect(() => aiSettings({ ...paid, AI_ORGANIZE_MODEL: 'gemini-2.5-flash-lite' })).toThrow('AI_CONFIG_INVALID');
     const h = harness(); h.add('msg-1');
     const p = await createPreview(h.db, paid, 'account-a', 'owner', from, to);
     await startJob(h.db, paid, p.id, 'account-a', 'owner');
@@ -93,15 +94,16 @@ describe('manual AI organize — synthetic data, real SQLite, mocked provider', 
     const job = await stepJob(h.db, paid, p.id, 'account-a', false, mock);
     expect(job.status).toBe('completed');
     expect(mock).toHaveBeenCalledTimes(1);
-    expect(mock.mock.calls[0][0]).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent');
+    expect(mock.mock.calls[0][0]).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
     expect(mock.mock.calls[0][1]?.headers).toMatchObject({ 'x-goog-api-key': 'synthetic-google-key' });
     expect(String(mock.mock.calls[0][0])).not.toContain('key=');
     const body = JSON.parse(String(mock.mock.calls[0][1]?.body));
-    expect(body.generationConfig).toMatchObject({ candidateCount: 1, maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 0 }, responseMimeType: 'application/json' });
+    expect(body.generationConfig).toMatchObject({ candidateCount: 1, maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: 'MINIMAL' }, responseMimeType: 'application/json' });
+    expect(body.generationConfig.thinkingConfig.thinkingBudget).toBeUndefined();
     expect(body.tools).toBeUndefined();
     expect(JSON.parse(body.contents[0].parts[0].text)).toMatchObject({ conversation_id: 'friend-a' });
     expect(job.items[0].usage[0]).toMatchObject({ output_tokens: 50, output_tokens_details: { reasoning_tokens: 10 } });
-    expect(job.items[0].chargedUsd).toBe(0.000030);
+    expect(job.items[0].chargedUsd).toBe(0.000155);
   });
   test('Gemini refuses blocked/truncated output and invalid or understated usage', () => {
     const response = { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(output()) }] } }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, totalTokenCount: 150 } };
