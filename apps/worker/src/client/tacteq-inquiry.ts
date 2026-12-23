@@ -1,10 +1,9 @@
 /**
- * TacTeQ お問い合わせ — 6-step LIFF wizard
+ * TacTeQ お問い合わせ — 6〜7ステップ LIFF wizard（クロス・壁紙選択時は専用ステップを追加）
  * ?page=tacteq-inquiry&id={FORM_ID}
  */
 
 import {
-  TOTAL_STEPS,
   CONSULTATION_TYPES,
   CUSTOMER_TYPES,
   HOUSING_TYPES,
@@ -15,12 +14,23 @@ import {
   CONTACT_METHODS,
   FIRE_INSURANCE_OPTIONS,
   FIRST_TIME_OPTIONS,
+  WALLPAPER_FINISH_OPTIONS,
+  WALLPAPER_MODEL_KNOWN_OPTIONS,
+  WALLPAPER_MODEL_KNOWN_YES,
+  WALLPAPER_YES_NO_AVAILABLE_OPTIONS,
+  WALLPAPER_SOURCE_CANDIDATES,
   areasForConsultation,
   needsAreaDetail,
+  isWallpaperTarget,
+  isPartialWallpaperRepair,
+  needsWallpaperSourceCheck,
+  getTacteqSteps,
+  validateWallpaperAnswers,
+  buildTacteqSubmissionData,
   needsPhone,
   needsEmail,
   lookupJapaneseAddress,
-  formatTargetAreasForSubmission,
+  type TacteqStepId,
 } from './tacteq-inquiry-fields.js';
 
 declare const liff: {
@@ -34,10 +44,20 @@ declare const liff: {
 };
 
 interface WizardState {
-  step: number;
+  step: TacteqStepId;
   consultationType: string;
   targetAreas: string[];
   targetAreaDetail: string;
+  wallpaperFinishPreference: string;
+  wallpaperModelKnown: string;
+  wallpaperModelNumber: string;
+  wallpaperSpareAvailable: string;
+  wallpaperSourceSlidingDoor: string;
+  wallpaperSourceClosetCeiling: string;
+  wallpaperSourceToiletWall: string;
+  wallpaperDamageSize: string;
+  wallpaperWallWidth: string;
+  wallpaperCeilingHeight: string;
   customerType: string;
   housingType: string;
   damageCause: string;
@@ -66,10 +86,20 @@ interface WizardState {
 }
 
 const state: WizardState = {
-  step: 1,
+  step: 'consultation',
   consultationType: '',
   targetAreas: [],
   targetAreaDetail: '',
+  wallpaperFinishPreference: '',
+  wallpaperModelKnown: '',
+  wallpaperModelNumber: '',
+  wallpaperSpareAvailable: '',
+  wallpaperSourceSlidingDoor: '',
+  wallpaperSourceClosetCeiling: '',
+  wallpaperSourceToiletWall: '',
+  wallpaperDamageSize: '',
+  wallpaperWallWidth: '',
+  wallpaperCeilingHeight: '',
   customerType: '',
   housingType: '',
   damageCause: '',
@@ -120,13 +150,15 @@ function injectStyles(): void {
     .tq-step-dot.active { background: #06C755; }
     .tq-card { background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
     .tq-label { display: block; font-size: 14px; font-weight: 600; color: #333; margin-bottom: 10px; }
-    .tq-hint { font-size: 12px; color: #888; margin: -6px 0 10px; line-height: 1.5; }
+    .tq-hint { font-size: 12px; color: #666; margin: -6px 0 10px; line-height: 1.5; }
     .tq-required { color: #e53e3e; }
+    .tq-optional { font-size: 11px; font-weight: 500; color: #666; background: #f2f4f7; padding: 2px 6px; border-radius: 4px; margin-left: 6px; }
     .tq-options { display: flex; flex-direction: column; gap: 10px; }
+    .tq-options-inline { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .tq-option {
       display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px;
       border: 1.5px solid #e0e0e0; border-radius: 10px; background: #fafafa;
-      font-size: 15px; cursor: pointer; line-height: 1.4;
+      font-size: 14px; cursor: pointer; line-height: 1.4;
     }
     .tq-option.selected { border-color: #06C755; background: #e8faf0; }
     .tq-option input { accent-color: #06C755; width: 18px; height: 18px; margin-top: 2px; flex-shrink: 0; }
@@ -138,6 +170,39 @@ function injectStyles(): void {
     .tq-input[readonly] { background: #f0f0f0; color: #555; }
     .tq-textarea { min-height: 72px; resize: vertical; }
     .tq-field { margin-bottom: 18px; }
+    .tq-section { padding-top: 16px; margin-top: 16px; border-top: 1px solid #eef0f2; }
+    .tq-section:first-child { padding-top: 0; margin-top: 0; border-top: none; }
+    .tq-section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .tq-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 26px; height: 22px; padding: 0 6px; border-radius: 6px;
+      background: #0F766E; color: #fff; font-size: 12px; font-weight: 700; flex-shrink: 0;
+    }
+    .tq-section-title { font-size: 15px; font-weight: 700; color: #1f2937; margin: 0; line-height: 1.35; }
+    .tq-note-amber {
+      background: #FFF7E0; border: 1px solid #F3D999; border-radius: 8px;
+      padding: 10px 12px; font-size: 12px; color: #6B4E00; line-height: 1.6; margin-top: 10px;
+    }
+    .tq-note-teal {
+      background: #E9F7F5; border: 1px solid #BFE5DF; border-radius: 8px;
+      padding: 10px 12px; font-size: 12px; color: #0F524C; line-height: 1.6; margin-top: 10px;
+    }
+    .tq-note-gray {
+      background: #F5F7F9; border: 1px solid #E2E8F0; border-radius: 8px;
+      padding: 10px 12px; font-size: 12px; color: #475569; line-height: 1.6; margin-top: 10px;
+    }
+    .tq-photo-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 14px; }
+    .tq-photo-item { margin: 0; text-align: center; }
+    .tq-photo-item img {
+      width: 100%; height: auto; display: block; border-radius: 8px;
+      border: 1px solid #e2e8f0; background: #f8fafc;
+    }
+    .tq-photo-item figcaption { font-size: 11px; color: #475569; margin-top: 4px; line-height: 1.3; }
+    .tq-source-card {
+      border: 1px solid #e5e7eb; border-radius: 10px; padding: 12px; margin-bottom: 10px; background: #fcfdfd;
+    }
+    .tq-source-card-title { font-size: 13px; font-weight: 700; color: #1f2937; margin: 0 0 2px; }
+    .tq-source-card-desc { font-size: 12px; color: #64748b; margin: 0 0 8px; }
     .tq-row { display: flex; gap: 10px; }
     .tq-row .tq-field { flex: 1; }
     .tq-actions { display: flex; gap: 10px; margin-top: 20px; }
@@ -157,13 +222,22 @@ function injectStyles(): void {
   document.head.appendChild(style);
 }
 
+function hasWallpaperSelected(): boolean {
+  return isWallpaperTarget(state.targetAreas, state.targetAreaDetail);
+}
+
 function stepDots(): string {
-  return Array.from({ length: TOTAL_STEPS }, (_, i) => i + 1)
-    .map((n) => `<span class="tq-step-dot${state.step === n ? ' active' : ''}"></span>`)
+  const steps = getTacteqSteps(hasWallpaperSelected());
+  return steps
+    .map((stepId) => `<span class="tq-step-dot${state.step === stepId ? ' active' : ''}"></span>`)
     .join('');
 }
 
-function renderRadioOptions(name: string, options: readonly string[] | string[], selected: string): string {
+function renderRadioOptions(
+  name: string,
+  options: readonly string[] | string[],
+  selected: string,
+): string {
   return options
     .map(
       (opt) => `
@@ -187,6 +261,20 @@ function renderCheckboxOptions(name: string, options: string[], selected: string
     .join('');
 }
 
+function syncOptionHighlights(): void {
+  document.querySelectorAll<HTMLInputElement>('.tq-option input').forEach((input) => {
+    input.addEventListener('change', () => {
+      if (input.type === 'radio') {
+        document.querySelectorAll<HTMLInputElement>(`input[name="${CSS.escape(input.name)}"]`).forEach((peer) => {
+          peer.closest('.tq-option')?.classList.toggle('selected', peer.checked);
+        });
+      } else {
+        input.closest('.tq-option')?.classList.toggle('selected', input.checked);
+      }
+    });
+  });
+}
+
 function showError(message: string): void {
   const err = document.getElementById('step-error');
   if (err) {
@@ -200,18 +288,20 @@ function clearError(): void {
   if (err) err.hidden = true;
 }
 
-function bindBack(targetStep: number): void {
+function bindBack(targetStep: TacteqStepId): void {
   document.getElementById('back-btn')?.addEventListener('click', () => {
     state.step = targetStep;
     render();
+    window.scrollTo?.(0, 0);
   });
 }
 
-function bindNext(validate: () => boolean, nextStep: number): void {
+function bindNext(validate: () => boolean, nextStep: TacteqStepId | (() => TacteqStepId)): void {
   document.getElementById('next-btn')?.addEventListener('click', () => {
     if (!validate()) return;
-    state.step = nextStep;
+    state.step = typeof nextStep === 'function' ? nextStep() : nextStep;
     render();
+    window.scrollTo?.(0, 0);
   });
 }
 
@@ -231,11 +321,256 @@ function renderShell(title: string, subtitle: string, body: string, actions: str
     </div>`;
 }
 
+function renderWallpaperStep(): void {
+  const app = getApp();
+  const isPartial = isPartialWallpaperRepair(state.wallpaperFinishPreference);
+  const showModelInput = isPartial && state.wallpaperModelKnown === WALLPAPER_MODEL_KNOWN_YES;
+  const showSourceSection = needsWallpaperSourceCheck(
+    state.wallpaperFinishPreference,
+    state.wallpaperSpareAvailable,
+  );
+
+  const sourceValues: Record<string, string> = {
+    wallpaper_source_sliding_door: state.wallpaperSourceSlidingDoor,
+    wallpaper_source_closet_ceiling: state.wallpaperSourceClosetCeiling,
+    wallpaper_source_toilet_wall: state.wallpaperSourceToiletWall,
+  };
+
+  const photoGridHtml = WALLPAPER_SOURCE_CANDIDATES.map(
+    (c) => `
+      <figure class="tq-photo-item">
+        <img src="${escapeHtml(c.imagePath)}" alt="${escapeHtml(`${c.number} ${c.title}`)}" loading="lazy" />
+        <figcaption>${escapeHtml(`${c.number}. ${c.shortTitle}`)}</figcaption>
+      </figure>`,
+  ).join('');
+
+  const sourceCardsHtml = WALLPAPER_SOURCE_CANDIDATES.map(
+    (c) => `
+      <div class="tq-source-card">
+        <p class="tq-source-card-title">${escapeHtml(`${c.number} ${c.title}`)} <span class="tq-required">*</span></p>
+        <p class="tq-source-card-desc">${escapeHtml(c.description)}</p>
+        <div class="tq-options-inline">
+          ${renderRadioOptions(c.key, WALLPAPER_YES_NO_AVAILABLE_OPTIONS, sourceValues[c.key] ?? '')}
+        </div>
+      </div>`,
+  ).join('');
+
+  app.innerHTML = renderShell(
+    'クロス・壁紙の詳細確認',
+    '補修方法をご提案するため、以下の項目をご確認ください',
+    `<div class="tq-section">
+       <div class="tq-section-head">
+         <span class="tq-badge">01</span>
+         <h2 class="tq-section-title">ご希望の仕上がり・ご予算 <span class="tq-required">*</span></h2>
+       </div>
+       <p class="tq-hint" style="margin-top:0;">ご希望に近いものをお選びください</p>
+       <div class="tq-options">
+         ${renderRadioOptions('wallpaper_finish_preference', WALLPAPER_FINISH_OPTIONS, state.wallpaperFinishPreference)}
+       </div>
+     </div>
+
+     <div class="tq-section" id="wallpaper-section-02" style="${isPartial ? '' : 'display:none'}">
+       <div class="tq-section-head">
+         <span class="tq-badge">02</span>
+         <h2 class="tq-section-title">同じ壁紙（クロス）はありますか？</h2>
+       </div>
+       <p class="tq-hint" style="margin-top:0;">部分補修をご検討の場合にお伺いしています</p>
+
+       <div class="tq-field">
+         <p class="tq-label">A. 今の壁紙のメーカー・品番は分かりますか？ <span class="tq-required">*</span></p>
+         <p class="tq-hint">施工時の資料や、余った壁紙のラベルをご確認ください。</p>
+         <div class="tq-options-inline">
+           ${renderRadioOptions('wallpaper_model_known', WALLPAPER_MODEL_KNOWN_OPTIONS, state.wallpaperModelKnown)}
+         </div>
+       </div>
+
+       <div class="tq-field" id="wallpaper-model-number-field" style="${showModelInput ? '' : 'display:none'}">
+         <label class="tq-label" for="wallpaper-model-number">メーカー・品番<span class="tq-optional">任意</span></label>
+         <p class="tq-hint">分かる範囲でご入力ください（ラベル写真の送付でも構いません）</p>
+         <input class="tq-input" id="wallpaper-model-number" type="text" value="${escapeHtml(state.wallpaperModelNumber)}" placeholder="例：サンゲツ SP9701、リリカラ LB9201" />
+       </div>
+
+       <div class="tq-field" style="margin-bottom:0;">
+         <p class="tq-label">B. 施工時に余った同じ壁紙（キープクロス）はありますか？ <span class="tq-required">*</span></p>
+         <p class="tq-hint">品番が分からない場合も、予備の壁紙を探してください。</p>
+         <div class="tq-options-inline">
+           ${renderRadioOptions('wallpaper_spare_available', WALLPAPER_YES_NO_AVAILABLE_OPTIONS, state.wallpaperSpareAvailable)}
+         </div>
+       </div>
+
+       <div class="tq-note-amber">
+         <strong>同じ品番でも、製造ロットや経年変化によって色・質感の差が出る場合があります。</strong><br />
+         施工時の余りがあれば、品番と一緒に写真をお送りください。
+       </div>
+     </div>
+
+     <div class="tq-section" id="wallpaper-section-03" style="${showSourceSection ? '' : 'display:none'}">
+       <div class="tq-section-head">
+         <span class="tq-badge">03</span>
+         <h2 class="tq-section-title">同じ壁紙を採取できる場所はありますか？</h2>
+       </div>
+       <p class="tq-hint" style="margin-top:0;">
+         予備がない場合は、目立たない場所から既存のクロスを採取して傷の補修に使い、採取した場所は似た柄のクロスで貼り直す方法があります。
+       </p>
+       <div class="tq-photo-grid">${photoGridHtml}</div>
+       ${sourceCardsHtml}
+       <div class="tq-note-teal">
+         <strong>条件：</strong>傷の大きさの約2倍を確保でき、似たクロスを貼り直しても目立ちにくい場所。
+       </div>
+     </div>
+
+     <div class="tq-section">
+       <div class="tq-section-head">
+         <span class="tq-badge">目安</span>
+         <h2 class="tq-section-title">傷・壁のサイズについて</h2>
+       </div>
+       <p class="tq-hint" style="margin-top:0;">すべての補修方法でお見積りの参考になります（分かる範囲・目安で構いません）</p>
+
+       <div class="tq-field">
+         <label class="tq-label" for="wallpaper-damage-size">傷の大きさ<span class="tq-optional">任意</span></label>
+         <input class="tq-input" id="wallpaper-damage-size" type="text" value="${escapeHtml(state.wallpaperDamageSize)}" placeholder="例：約5cm × 5cm、直径3cmほどの穴" />
+       </div>
+       <div class="tq-field">
+         <label class="tq-label" for="wallpaper-wall-width">大体の壁の幅<span class="tq-optional">任意</span></label>
+         <input class="tq-input" id="wallpaper-wall-width" type="text" value="${escapeHtml(state.wallpaperWallWidth)}" placeholder="例：約2.5m（または250cm）" />
+       </div>
+       <div class="tq-field" style="margin-bottom:0;">
+         <label class="tq-label" for="wallpaper-ceiling-height">天井までの高さ<span class="tq-optional">任意</span></label>
+         <input class="tq-input" id="wallpaper-ceiling-height" type="text" value="${escapeHtml(state.wallpaperCeilingHeight)}" placeholder="例：約2.4m（または240cm）" />
+       </div>
+     </div>
+
+     <div class="tq-section">
+       <div class="tq-section-head">
+         <span class="tq-badge">04</span>
+         <h2 class="tq-section-title">ご回答と写真をお送りください</h2>
+       </div>
+       <p class="tq-hint" style="margin-top:0;">すべての補修方法で必要です（フォーム送信後にLINEトークへお送りください）</p>
+       <div class="tq-note-teal" style="margin-top:0;">
+         <strong>【必須】対象の壁全体（床から天井まで・左右の壁の端まで）が写った写真</strong><br />
+         加えて、穴・キズのアップ、品番ラベル、予備の壁紙や候補場所の写真（ある場合）。
+       </div>
+       <div class="tq-note-gray">
+         ※ 部分補修は色差や継ぎ目が残る場合があります。現地の状態を確認して判断します。<br />
+         ※ 壁紙を切ったり剥がしたりする必要はありません。
+       </div>
+     </div>`,
+    `<button type="button" class="tq-btn tq-btn-secondary" id="back-btn">戻る</button>
+     <button type="button" class="tq-btn tq-btn-primary" id="next-btn">次へ</button>`,
+  );
+
+  syncOptionHighlights();
+
+  const updateWallpaperVisibility = () => {
+    const partial = isPartialWallpaperRepair(state.wallpaperFinishPreference);
+    const sec02 = document.getElementById('wallpaper-section-02');
+    const sec03 = document.getElementById('wallpaper-section-03');
+    const modelField = document.getElementById('wallpaper-model-number-field');
+    if (sec02) sec02.style.display = partial ? '' : 'none';
+    if (modelField) {
+      modelField.style.display =
+        partial && state.wallpaperModelKnown === WALLPAPER_MODEL_KNOWN_YES ? '' : 'none';
+    }
+    if (sec03) {
+      sec03.style.display = needsWallpaperSourceCheck(
+        state.wallpaperFinishPreference,
+        state.wallpaperSpareAvailable,
+      )
+        ? ''
+        : 'none';
+    }
+  };
+
+  document.querySelectorAll<HTMLInputElement>('input[name="wallpaper_finish_preference"]').forEach((el) => {
+    el.addEventListener('change', () => {
+      state.wallpaperFinishPreference = el.value;
+      updateWallpaperVisibility();
+    });
+  });
+
+  document.querySelectorAll<HTMLInputElement>('input[name="wallpaper_model_known"]').forEach((el) => {
+    el.addEventListener('change', () => {
+      state.wallpaperModelKnown = el.value;
+      updateWallpaperVisibility();
+    });
+  });
+
+  document.querySelectorAll<HTMLInputElement>('input[name="wallpaper_spare_available"]').forEach((el) => {
+    el.addEventListener('change', () => {
+      state.wallpaperSpareAvailable = el.value;
+      updateWallpaperVisibility();
+    });
+  });
+
+  for (const candidate of WALLPAPER_SOURCE_CANDIDATES) {
+    document.querySelectorAll<HTMLInputElement>(`input[name="${candidate.key}"]`).forEach((el) => {
+      el.addEventListener('change', () => {
+        if (candidate.key === 'wallpaper_source_sliding_door') {
+          state.wallpaperSourceSlidingDoor = el.value;
+        } else if (candidate.key === 'wallpaper_source_closet_ceiling') {
+          state.wallpaperSourceClosetCeiling = el.value;
+        } else if (candidate.key === 'wallpaper_source_toilet_wall') {
+          state.wallpaperSourceToiletWall = el.value;
+        }
+      });
+    });
+  }
+
+  const saveTextInputs = () => {
+    state.wallpaperModelNumber =
+      (document.getElementById('wallpaper-model-number') as HTMLInputElement | null)?.value.trim() ?? '';
+    state.wallpaperDamageSize =
+      (document.getElementById('wallpaper-damage-size') as HTMLInputElement | null)?.value.trim() ?? '';
+    state.wallpaperWallWidth =
+      (document.getElementById('wallpaper-wall-width') as HTMLInputElement | null)?.value.trim() ?? '';
+    state.wallpaperCeilingHeight =
+      (document.getElementById('wallpaper-ceiling-height') as HTMLInputElement | null)?.value.trim() ?? '';
+  };
+
+  document.getElementById('back-btn')?.addEventListener('click', () => {
+    saveTextInputs();
+    state.step = 'areas';
+    render();
+    window.scrollTo?.(0, 0);
+  });
+
+  bindNext(() => {
+    saveTextInputs();
+    const finish = document.querySelector<HTMLInputElement>('input[name="wallpaper_finish_preference"]:checked');
+    const modelKnown = document.querySelector<HTMLInputElement>('input[name="wallpaper_model_known"]:checked');
+    const spare = document.querySelector<HTMLInputElement>('input[name="wallpaper_spare_available"]:checked');
+    const slidingDoor = document.querySelector<HTMLInputElement>(
+      'input[name="wallpaper_source_sliding_door"]:checked',
+    );
+    const closetCeiling = document.querySelector<HTMLInputElement>(
+      'input[name="wallpaper_source_closet_ceiling"]:checked',
+    );
+    const toiletWall = document.querySelector<HTMLInputElement>(
+      'input[name="wallpaper_source_toilet_wall"]:checked',
+    );
+
+    state.wallpaperFinishPreference = finish?.value ?? '';
+    state.wallpaperModelKnown = modelKnown?.value ?? '';
+    state.wallpaperSpareAvailable = spare?.value ?? '';
+    state.wallpaperSourceSlidingDoor = slidingDoor?.value ?? '';
+    state.wallpaperSourceClosetCeiling = closetCeiling?.value ?? '';
+    state.wallpaperSourceToiletWall = toiletWall?.value ?? '';
+
+    const err = validateWallpaperAnswers(state);
+    if (err) {
+      showError(err);
+      return false;
+    }
+    clearError();
+    return true;
+  }, 'property');
+}
+
 function render(): void {
   injectStyles();
   const app = getApp();
 
-  if (state.step === 1) {
+  if (state.step === 'consultation') {
     app.innerHTML = renderShell(
       'お問い合わせ',
       '',
@@ -243,6 +578,7 @@ function render(): void {
        <div class="tq-options">${renderRadioOptions('consultation', CONSULTATION_TYPES, state.consultationType)}</div>`,
       `<button type="button" class="tq-btn tq-btn-primary" id="next-btn">次へ</button>`,
     );
+    syncOptionHighlights();
     bindNext(() => {
       const selected = document.querySelector<HTMLInputElement>('input[name="consultation"]:checked');
       if (!selected) {
@@ -254,11 +590,11 @@ function render(): void {
       state.targetAreas = state.targetAreas.filter((a) => validAreas.includes(a));
       clearError();
       return true;
-    }, 2);
+    }, 'areas');
     return;
   }
 
-  if (state.step === 2) {
+  if (state.step === 'areas') {
     const areas = areasForConsultation(state.consultationType);
     app.innerHTML = renderShell(
       '対象箇所',
@@ -268,11 +604,12 @@ function render(): void {
        <div class="tq-options">${renderCheckboxOptions('target_areas', areas, state.targetAreas)}</div>
        <div class="tq-field" id="detail-field" style="margin-top:16px;${needsAreaDetail(state.targetAreas) ? '' : 'display:none'}">
          <label class="tq-label" for="area-detail">詳細（自由入力） <span class="tq-required">*</span></label>
-         <input class="tq-input" id="area-detail" type="text" value="${escapeHtml(state.targetAreaDetail)}" placeholder="例：キッチンカウンター脇の床" />
+         <input class="tq-input" id="area-detail" type="text" value="${escapeHtml(state.targetAreaDetail)}" placeholder="例：キッチンカウンター脇の床、リビングのクロス" />
        </div>`,
       `<button type="button" class="tq-btn tq-btn-secondary" id="back-btn">戻る</button>
        <button type="button" class="tq-btn tq-btn-primary" id="next-btn">次へ</button>`,
     );
+    syncOptionHighlights();
     document.querySelectorAll('input[name="target_areas"]').forEach((el) => {
       el.addEventListener('change', () => {
         state.targetAreas = [...document.querySelectorAll<HTMLInputElement>('input[name="target_areas"]:checked')].map(
@@ -282,26 +619,35 @@ function render(): void {
         if (detailField) detailField.style.display = needsAreaDetail(state.targetAreas) ? '' : 'none';
       });
     });
-    bindBack(1);
-    bindNext(() => {
-      const checked = [...document.querySelectorAll<HTMLInputElement>('input[name="target_areas"]:checked')];
-      if (checked.length === 0) {
-        showError('対象箇所を1つ以上選択してください');
-        return false;
-      }
-      state.targetAreas = checked.map((x) => x.value);
-      state.targetAreaDetail = (document.getElementById('area-detail') as HTMLInputElement | null)?.value.trim() ?? '';
-      if (needsAreaDetail(state.targetAreas) && !state.targetAreaDetail) {
-        showError('詳細を入力してください');
-        return false;
-      }
-      clearError();
-      return true;
-    }, 3);
+    bindBack('consultation');
+    bindNext(
+      () => {
+        const checked = [...document.querySelectorAll<HTMLInputElement>('input[name="target_areas"]:checked')];
+        if (checked.length === 0) {
+          showError('対象箇所を1つ以上選択してください');
+          return false;
+        }
+        state.targetAreas = checked.map((x) => x.value);
+        state.targetAreaDetail =
+          (document.getElementById('area-detail') as HTMLInputElement | null)?.value.trim() ?? '';
+        if (needsAreaDetail(state.targetAreas) && !state.targetAreaDetail) {
+          showError('詳細を入力してください');
+          return false;
+        }
+        clearError();
+        return true;
+      },
+      () => (hasWallpaperSelected() ? 'wallpaper' : 'property'),
+    );
     return;
   }
 
-  if (state.step === 3) {
+  if (state.step === 'wallpaper') {
+    renderWallpaperStep();
+    return;
+  }
+
+  if (state.step === 'property') {
     app.innerHTML = renderShell(
       'お客様・物件',
       '',
@@ -324,7 +670,8 @@ function render(): void {
       `<button type="button" class="tq-btn tq-btn-secondary" id="back-btn">戻る</button>
        <button type="button" class="tq-btn tq-btn-primary" id="next-btn">次へ</button>`,
     );
-    bindBack(2);
+    syncOptionHighlights();
+    bindBack(hasWallpaperSelected() ? 'wallpaper' : 'areas');
     bindNext(() => {
       const customer = document.querySelector<HTMLInputElement>('input[name="customer_type"]:checked');
       const housing = document.querySelector<HTMLInputElement>('input[name="housing_type"]:checked');
@@ -340,11 +687,11 @@ function render(): void {
       state.underConstruction = construction.value;
       clearError();
       return true;
-    }, 4);
+    }, 'basic');
     return;
   }
 
-  if (state.step === 4) {
+  if (state.step === 'basic') {
     app.innerHTML = renderShell(
       '基本情報',
       '',
@@ -374,7 +721,7 @@ function render(): void {
     );
     const postalEl = document.getElementById('postal-code') as HTMLInputElement;
     postalEl?.addEventListener('blur', () => void lookupZipAndFill());
-    bindBack(3);
+    bindBack('property');
     bindNext(() => {
       state.customerName = (document.getElementById('customer-name') as HTMLInputElement).value.trim();
       state.furigana = (document.getElementById('furigana') as HTMLInputElement).value.trim();
@@ -387,11 +734,11 @@ function render(): void {
       }
       clearError();
       return true;
-    }, 5);
+    }, 'schedule');
     return;
   }
 
-  if (state.step === 5) {
+  if (state.step === 'schedule') {
     app.innerHTML = renderShell(
       'ご希望・スケジュール',
       '',
@@ -433,7 +780,8 @@ function render(): void {
       `<button type="button" class="tq-btn tq-btn-secondary" id="back-btn">戻る</button>
        <button type="button" class="tq-btn tq-btn-primary" id="next-btn">次へ</button>`,
     );
-    bindBack(4);
+    syncOptionHighlights();
+    bindBack('basic');
     bindNext(() => {
       state.primaryPurpose = (document.getElementById('primary-purpose') as HTMLTextAreaElement).value.trim();
       const deadline = document.querySelector<HTMLInputElement>('input[name="deadline"]:checked');
@@ -452,11 +800,11 @@ function render(): void {
       state.noticedSince = (document.getElementById('noticed-since') as HTMLInputElement).value.trim();
       clearError();
       return true;
-    }, 6);
+    }, 'contact');
     return;
   }
 
-  // Step 6
+  // Final step: contact
   app.innerHTML = renderShell(
     '連絡方法・確認',
     '',
@@ -490,7 +838,8 @@ function render(): void {
      <button type="button" class="tq-btn tq-btn-primary" id="submit-btn">送信する</button>`,
   );
 
-  bindBack(5);
+  syncOptionHighlights();
+  bindBack('schedule');
   document.querySelectorAll('input[name="contact_method"]').forEach((el) => {
     el.addEventListener('change', () => {
       state.contactMethods = [
@@ -526,7 +875,7 @@ async function lookupZipAndFill(): Promise<void> {
   }
 }
 
-function collectStep6(): boolean {
+function collectContactStep(): boolean {
   const contactChecked = [...document.querySelectorAll<HTMLInputElement>('input[name="contact_method"]:checked')];
   const fire = document.querySelector<HTMLInputElement>('input[name="fire_insurance"]:checked');
   const privacy = document.getElementById('privacy-consent') as HTMLInputElement | null;
@@ -559,42 +908,11 @@ function collectStep6(): boolean {
 }
 
 function buildSubmissionData(): Record<string, string> {
-  const hasFreeInputArea = needsAreaDetail(state.targetAreas);
-  const data: Record<string, string> = {
-    consultation_type: state.consultationType,
-    target_areas: formatTargetAreasForSubmission(state.targetAreas, state.targetAreaDetail),
-    customer_type: state.customerType,
-    housing_type: state.housingType,
-    damage_cause: state.damageCause,
-    under_construction: state.underConstruction,
-    customer_name: state.customerName,
-    furigana: state.furigana,
-    city: state.city,
-    primary_purpose: state.primaryPurpose,
-    deadline_preference: state.deadlinePreference,
-    request_preference: state.requestPreference,
-    first_time_repair: state.firstTimeRepair,
-    contact_method: state.contactMethods.join('、'),
-    fire_insurance: state.fireInsurance,
-    privacy_consent: '同意済み',
-  };
-  // 詳細は target_areas に統合済みのため、自由入力選択時は別フィールドに重複保存しない
-  if (state.targetAreaDetail && !hasFreeInputArea) {
-    data.target_area_detail = state.targetAreaDetail;
-  }
-  if (state.postalCode) data.postal_code = state.postalCode;
-  if (state.address) data.address = state.address;
-  if (state.specificDeadlineDate) data.specific_deadline_date = state.specificDeadlineDate;
-  if (state.workScheduleNotes) data.work_schedule_notes = state.workScheduleNotes;
-  if (state.budgetSense) data.budget_sense = state.budgetSense;
-  if (state.noticedSince) data.noticed_since = state.noticedSince;
-  if (state.phone) data.phone = state.phone;
-  if (state.email) data.email = state.email;
-  return data;
+  return buildTacteqSubmissionData(state);
 }
 
 async function submitForm(): Promise<void> {
-  if (!collectStep6()) return;
+  if (!collectContactStep()) return;
 
   const btn = document.getElementById('submit-btn') as HTMLButtonElement | null;
   if (btn) {
@@ -628,12 +946,23 @@ const SUCCESS_PHOTO_TEXT = `お問い合わせありがとうございます。�
 続いて、お見積り用の写真（①アップ ②約50cm ③全景）をこのLINEのトークに送ってください。
 動画を送っていただけると状況がより分かりやすく、大変ありがたいです。`;
 
+const SUCCESS_WALLPAPER_PHOTO_TEXT = `お問い合わせありがとうございます。送信が完了しました。
+
+続いて、お見積り用の写真をこのLINEのトークに送ってください。
+【必須】対象の壁全体（床から天井まで・左右の壁の端まで）が写った写真
+加えて、穴・キズのアップ、品番ラベル、予備の壁紙や候補場所の写真（ある場合）もお送りください。
+動画を送っていただけると状況がより分かりやすく、大変ありがたいです。
+
+※ 部分補修は色差や継ぎ目が残る場合があります。現地の状態を確認して判断します。
+※ 壁紙を切ったり剥がしたりする必要はありません。`;
+
 function renderSuccess(): void {
+  const text = hasWallpaperSelected() ? SUCCESS_WALLPAPER_PHOTO_TEXT : SUCCESS_PHOTO_TEXT;
   getApp().innerHTML = `
     <div class="tq-page">
       <div class="tq-card tq-success">
         <h2>送信完了</h2>
-        <p style="text-align:left;white-space:pre-line;">${escapeHtml(SUCCESS_PHOTO_TEXT)}</p>
+        <p style="text-align:left;white-space:pre-line;">${escapeHtml(text)}</p>
         ${liff.isInClient() ? '<button type="button" class="tq-btn tq-btn-primary" id="close-btn" style="margin-top:24px;max-width:200px;margin-left:auto;margin-right:auto;display:block;">閉じる</button>' : ''}
       </div>
     </div>`;

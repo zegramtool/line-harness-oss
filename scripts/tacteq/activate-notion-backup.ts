@@ -28,6 +28,16 @@ const TACTEQ_NOTION_SYNC_PROPERTIES: Record<string, Record<string, unknown>> = {
   '原因は？': { rich_text: {} },
   工事中の物件: { rich_text: {} },
   ご予算感: { rich_text: {} },
+  '壁紙のご希望の仕上がり・ご予算': { rich_text: {} },
+  '壁紙のメーカー・品番': { rich_text: {} },
+  '壁紙のメーカー・品番（詳細）': { rich_text: {} },
+  '予備の壁紙（キープクロス）': { rich_text: {} },
+  '採取候補① 引き戸の裏にある壁': { rich_text: {} },
+  '採取候補② 物入れの天井': { rich_text: {} },
+  '採取候補③ トイレなどの壁・天井': { rich_text: {} },
+  傷の大きさ: { rich_text: {} },
+  大体の壁の幅: { rich_text: {} },
+  天井までの高さ: { rich_text: {} },
 };
 
 const SCHEMA_HELP = `Notion データベースに次の列（プロパティ）を作成してください:
