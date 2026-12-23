@@ -16,7 +16,7 @@ function setup() {
     VALUES ('source','user1','元','a'),('target','user2','先','a'),('other','user3','他','b');`);
   const head = vi.fn(async () => ({ size: 200, httpMetadata: { contentType: 'image/jpeg' } }));
   const env = { DB: db,
-    WORKER_URL: 'https://example.test', IMAGES: { head } };
+    WORKER_URL: 'https://example.test', IMAGES: { head, get: vi.fn(async () => ({ body: new Uint8Array([1, 2, 3]), size: 3, httpMetadata: { contentType: 'image/jpeg' } })) } };
   const api = new Hono<Env>();
   api.use('*', async (c, next) => { c.set('staff', { id: 'tester', name: 'test', role: 'staff' }); await next(); });
   api.route('/', chatForward);
@@ -35,7 +35,8 @@ function setup() {
     const response = await api.request('/api/chats/source/forward/' + id, {}, env);
     return response.json();
   }
-  return { sqlite, add, post, push, head, restore };
+  const photo = (id: string, index = 0) => api.request(`/api/chats/source/messages/${id}/photos/${index}`, {}, env);
+  return { sqlite, add, post, push, head, restore, photo, get: env.IMAGES.get };
 }
 
 test('pins recipient and mixed order at preview, resumes a partially accepted push with the same key', async () => {
@@ -83,4 +84,21 @@ test('rejects other conversations, expired media, oversized previews and externa
   expect((await send()).error).toBeTruthy();
   expect(push).not.toHaveBeenCalled();
   expect(await send()).toEqual({ accepted: 1 });
+});
+
+test('reads the original bytes for a photo in this conversation only', async () => {
+  const { add, photo, get, sqlite, push } = setup();
+  add('album', 'image', JSON.stringify([JSON.parse(image), JSON.parse(image.replaceAll('photo.jpg','second.jpg'))]));
+  add('private', 'image', image, 'target');
+  add('foreign', 'image', image.replaceAll('example.test', 'elsewhere.test'));
+  add('wrong-account', 'image', image);
+  sqlite.exec("UPDATE messages_log SET line_account_id='b' WHERE id='wrong-account'");
+  for (const id of ['private', 'foreign', 'wrong-account']) expect((await photo(id)).status).toBe(404);
+  expect((await photo('album', 2)).status).toBe(404);
+  expect(get).not.toHaveBeenCalled();
+  const response = await photo('album', 1);
+  expect(get).toHaveBeenCalledWith('second.jpg');
+  expect(response.headers.get('cache-control')).toContain('no-store');
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+  expect(push).not.toHaveBeenCalled();
 });

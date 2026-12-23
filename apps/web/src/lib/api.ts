@@ -111,6 +111,17 @@ export function setCsrfToken(token: string | undefined | null): void {
   localStorage.setItem(CSRF_STORAGE_KEY, token)
 }
 
+export async function fetchChatPhoto(source: string, message: string, index: number, signal: AbortSignal) {
+  const path = `/api/chats/${encodeURIComponent(source)}/messages/${encodeURIComponent(message)}/photos/${index}`
+  const res = await fetch(API_URL + path, {
+    signal, redirect: 'error', credentials: usesBearerAuth() ? 'omit' : 'include', headers: authHeadersForFetch(),
+  })
+  if (!res.ok) throw new Error('写真を取得できませんでした')
+  const blob = await res.blob()
+  if (!blob.size || !blob.type.startsWith('image/')) throw new Error('写真を読み込めませんでした')
+  return blob
+}
+
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 export async function fetchApi<T>(path: string, options?: RequestInit, includeAiErrorCode = false): Promise<T> {

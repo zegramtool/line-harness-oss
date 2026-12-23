@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react'
 import { fetchApi } from '@/lib/api'
+import { ChatShare } from './chat-share'
 import { parseChatImageItems } from './chat-image-viewer'
 
 type ChatRow = { id: string; messageType: string; content: string; createdAt: string }
@@ -53,10 +54,16 @@ export function ChatForward({ source, account, messages }: {
           setAccepted(previous.accepted)
         }
       }
+    } catch { setError('前回の転送を確認できませんでした。') }
+    finally { setBusy(false) }
+  }
+
+  async function loadTargets() {
+    setError('')
+    try {
       const result = await fetchApi<{ data: Target[] }>('/api/chats' + (account ? '?lineAccountId=' + encodeURIComponent(account) : ''))
       setTargets(result.data.filter(t => t.friendId !== source && t.lineAccountId === (account ?? null)))
-    } catch { setError('転送先を読み込めませんでした。開き直してください。') }
-    finally { setBusy(false) }
+    } catch { setTargets([]); setError('転送先を読み込めませんでした。公式LINE内の転送を開き直してください。') }
   }
 
   function close() {
@@ -105,12 +112,14 @@ export function ChatForward({ source, account, messages }: {
     finally { setBusy(false) }
   }
 
+  const selected = messages.filter(m => ids.includes(m.id))
+
   return <>
-    <button className="self-start px-4 py-2 text-sm text-green-800" onClick={start}>メッセージを転送</button>
-    <dialog aria-label="メッセージ転送" ref={dialog} onCancel={e => { e.preventDefault(); if (!busy) close() }}
+    <button className="self-start px-4 py-2 text-sm text-green-800" onClick={start}>メッセージを選んで共有</button>
+    <dialog aria-label="メッセージの共有と転送" ref={dialog} onCancel={e => { e.preventDefault(); if (!busy) close() }}
       className="m-auto w-full max-w-lg max-h-[90dvh] rounded-lg p-4 backdrop:bg-black/50">
       {open && <div className="space-y-3 text-sm">
-        <h2 className="font-bold">{plan ? '転送内容の確認' : '転送するメッセージを選択'}</h2>
+        <h2 className="font-bold">{plan ? '転送内容の確認' : '共有するメッセージを選択'}</h2>
         {plan ? <>
           <p>転送先　<strong>{plan.name}</strong>（{plan.target.slice(-8)}）</p>
           <ol className="max-h-[48dvh] overflow-auto list-decimal pl-6">
@@ -132,12 +141,6 @@ export function ChatForward({ source, account, messages }: {
             setError('')
           }}>残りの転送を中止</button>}
         </> : <>
-          <label className="block">転送先
-            <select className="block w-full p-2 border rounded" value={target} disabled={busy} onChange={e => setTarget(e.target.value)}>
-              <option value="">トークを選択</option>
-              {targets.map(t => <option key={t.friendId} value={t.friendId}>{t.friendName}（{t.friendId.slice(-8)}）</option>)}
-            </select>
-          </label>
           <div className="max-h-[48dvh] overflow-auto divide-y">
             {messages.filter(m => ['text', 'image'].includes(m.messageType)).map(m =>
               <label key={m.id} className="flex gap-2 py-2 items-start">
@@ -151,8 +154,19 @@ export function ChatForward({ source, account, messages }: {
                 </span>
               </label>)}
           </div>
-          <button disabled={busy || !target || !ids.length} onClick={preview}
-            className="rounded bg-green-700 text-white px-3 py-2 disabled:opacity-50">{ids.length}件の内容を確認</button>
+          {selected.length === ids.length ? <ChatShare source={source} rows={selected} /> :
+            <p role="alert">選択したメッセージの一部を表示できません。閉じて選び直してください。</p>}
+          <details onToggle={e => { if (e.currentTarget.open) void loadTargets() }}>
+            <summary className="cursor-pointer py-2">公式LINE内で転送</summary>
+            <label className="block">転送先
+              <select className="block w-full p-2 border rounded" value={target} disabled={busy} onChange={e => setTarget(e.target.value)}>
+                <option value="">トークを選択</option>
+                {targets.map(t => <option key={t.friendId} value={t.friendId}>{t.friendName}（{t.friendId.slice(-8)}）</option>)}
+              </select>
+            </label>
+            <button disabled={busy || !target || !ids.length} onClick={preview}
+              className="rounded border px-3 py-2 disabled:opacity-50">{ids.length}件の内容を確認</button>
+          </details>
         </>}
         {error && <p role="alert" className="text-red-700">{error}</p>}
         <button disabled={busy} className="ml-2 p-2" onClick={close}>閉じる</button>

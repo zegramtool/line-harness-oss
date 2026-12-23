@@ -177,3 +177,20 @@ export async function rateLimitMiddleware(c: Context<Env>, next: Next): Promise<
 
   c.header('X-RateLimit-Remaining', String(result.remaining));
 }
+
+/**
+ * Per-isolate burst limiter for unauthenticated auth endpoints
+ * (e.g. passkey options/verify, OAuth exchange).
+ */
+export function publicBurstLimit(bucket: string, maxPerMinute: number) {
+  return async (c: Context<Env>, next: Next): Promise<Response | void> => {
+    const result = check(`burst:${bucket}:${getClientIp(c)}`, maxPerMinute, 60_000);
+    if (!result.ok) {
+      return c.json(
+        { success: false, error: 'Too many requests. Please try again later.' },
+        { status: 429, headers: { 'Retry-After': String(result.retryAfter) } },
+      );
+    }
+    await next();
+  };
+}

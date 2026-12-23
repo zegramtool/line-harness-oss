@@ -11,19 +11,23 @@ type Job = {
 };
 class InvalidSelection extends Error {}
 
-async function checkImage(env: Env['Bindings'], item: ImageMessage, requestUrl: string) {
+function storedImageKey(env: Env['Bindings'], raw: string, requestUrl: string) {
   const origins = [env.WORKER_PUBLIC_URL, env.WORKER_URL || requestUrl].filter(Boolean)
     .map(value => new URL(value!).origin);
+  let url: URL;
+  try { url = new URL(raw); }
+  catch { throw new InvalidSelection('この画像の保存先を確認できません。'); }
+  if (raw.length > 2000 || url.protocol !== 'https:' || !origins.includes(url.origin) ||
+      url.username || url.password || url.search || url.hash || !/^\/images\/[\w.-]+$/.test(url.pathname)) {
+    throw new InvalidSelection('この画像の保存先を確認できません。');
+  }
+  return url.pathname.slice('/images/'.length);
+}
+
+async function checkImage(env: Env['Bindings'], item: ImageMessage, requestUrl: string) {
   const metadata = new Map<string, R2Object | null>();
   for (const [raw, limit] of [[item.originalContentUrl, 10], [item.previewImageUrl, 1]] as const) {
-    let url: URL;
-    try { url = new URL(raw); }
-    catch { throw new InvalidSelection('この画像の保存先を確認できません。'); }
-    if (raw.length > 2000 || url.protocol !== 'https:' || !origins.includes(url.origin) ||
-        url.username || url.password || url.search || url.hash || !/^\/images\/[\w.-]+$/.test(url.pathname)) {
-      throw new InvalidSelection('この画像の保存先を確認できません。');
-    }
-    const key = url.pathname.slice('/images/'.length);
+    const key = storedImageKey(env, raw, requestUrl);
     if (!metadata.has(key)) metadata.set(key, await env.IMAGES.head(key));
     const obj = metadata.get(key);
     if (!obj || !['image/jpeg', 'image/png'].includes(obj.httpMetadata?.contentType ?? '')) {
@@ -36,6 +40,27 @@ async function checkImage(env: Env['Bindings'], item: ImageMessage, requestUrl: 
 }
 
 export const chatForward = new Hono<Env>();
+// Read through the staff session and the source message. Never accept a client-supplied R2 key.
+chatForward.get('/api/chats/:source/messages/:id/photos/:index', async c => {
+  const { source, id, index } = c.req.param();
+  const row = await c.env.DB.prepare(`SELECT m.content FROM messages_log m JOIN friends f ON f.id = m.friend_id
+    WHERE f.id = ? AND m.id = ? AND m.message_type = 'image'
+    AND (m.line_account_id IS NULL OR m.line_account_id IS f.line_account_id)
+    AND (m.delivery_type IS NULL OR m.delivery_type != 'test') AND (m.source IS NULL OR m.source != 'inbox_ack')`)
+    .bind(source, id).first<{ content: string }>();
+  if (!row || !/^\d+$/.test(index)) return c.notFound();
+  let key: string;
+  try {
+    const parsed = JSON.parse(row.content);
+    const item = (Array.isArray(parsed) ? parsed : [parsed])[Number(index)];
+    key = storedImageKey(c.env, item.originalContentUrl || item.previewImageUrl, c.req.url);
+  } catch { return c.notFound(); }
+  const object = await c.env.IMAGES.get(key);
+  const type = object?.httpMetadata?.contentType;
+  if (!object?.size || !type || !['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(type)) return c.notFound();
+  return new Response(object.body, { headers: { 'Content-Type': type, 'Cache-Control': 'private, no-store' } });
+});
+
 chatForward.post('/api/chats/:source/forward/preview', async c => {
   const { target, ids } = (await c.req.json().catch(() => null)) ?? {};
   const source = c.req.param('source');
