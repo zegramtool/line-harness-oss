@@ -37,7 +37,7 @@ function positive(value: string | undefined, fallback: number): number {
 export function aiSettings(env: AiBindings): AiSettings {
   const provider = env.AI_ORGANIZE_PROVIDER || 'openai';
   if (provider !== 'openai' && provider !== 'gemini') throw new Error('AI_CONFIG_INVALID');
-  const defaultModel = provider === 'gemini' ? 'gemini-2.5-flash-lite' : 'gpt-6-luna';
+  const defaultModel = provider === 'gemini' ? 'gemini-3.5-flash-lite' : 'gpt-6-luna';
   const model = env.AI_ORGANIZE_MODEL || defaultModel;
   if (!/^[a-z0-9][a-z0-9.-]{1,100}$/.test(model)) throw new Error('AI_CONFIG_INVALID');
   if (provider === 'gemini' && model !== defaultModel) throw new Error('AI_CONFIG_INVALID');
@@ -51,8 +51,8 @@ export function aiSettings(env: AiBindings): AiSettings {
       ? !!env.GEMINI_API_KEY && env.AI_ORGANIZE_GEMINI_PAID_CONFIRMED === 'true' : !!env.OPENAI_API_KEY),
     model,
     // Includes worst-case cache-write pricing. No cache discount assumed.
-    inputPrice: positive(env.AI_ORGANIZE_MAX_INPUT_USD_PER_M, provider === 'gemini' ? 0.10 : 0.125),
-    outputPrice: positive(env.AI_ORGANIZE_OUTPUT_USD_PER_M, provider === 'gemini' ? 0.40 : 0.5),
+    inputPrice: positive(env.AI_ORGANIZE_MAX_INPUT_USD_PER_M, provider === 'gemini' ? 0.30 : 0.125),
+    outputPrice: positive(env.AI_ORGANIZE_OUTPUT_USD_PER_M, provider === 'gemini' ? 2.50 : 0.5),
     jobLimit: Math.floor(positive(env.AI_ORGANIZE_JOB_LIMIT_USD, 0.10) * 1_000_000),
     monthLimit: Math.floor(positive(env.AI_ORGANIZE_MONTH_LIMIT_USD, 3) * 1_000_000),
   };
@@ -102,7 +102,7 @@ export function requestFor(input: AiInput, settings: AiSettings) {
     systemInstruction: { parts: [{ text: INSTRUCTIONS }] },
     contents: [{ role: 'user', parts: [{ text: context }] }],
     generationConfig: { candidateCount: 1, maxOutputTokens: MAX_OUTPUT_TOKENS,
-      thinkingConfig: { thinkingBudget: 0 }, responseMimeType: 'application/json', responseJsonSchema: SUMMARY_SCHEMA },
+      thinkingConfig: { thinkingLevel: 'MINIMAL' }, responseMimeType: 'application/json', responseJsonSchema: SUMMARY_SCHEMA },
   };
   return {
     model: settings.model, service_tier: 'default', store: false,
