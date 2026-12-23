@@ -6,29 +6,59 @@ import { resolveCorsOrigin } from './admin-auth-config.js';
 import { adminAuth } from '../routes/admin-auth.js';
 import type { Env } from '../index.js';
 
-vi.mock('@line-crm/db', () => ({
-  getStaffByApiKey: vi.fn(async (_db: unknown, token: string) => {
-    if (token !== 'staff-key') return null;
-    return { id: 'staff-1', name: 'Staff One', role: 'admin', is_active: 1 };
-  }),
-  getStaffById: vi.fn(async (_db: unknown, id: string) => {
-    if (id !== 'staff-1') return null;
-    return { id: 'staff-1', name: 'Staff One', role: 'admin', is_active: 1 };
-  }),
-  isAdminSessionToken: (token: string) => token.startsWith('lh_sess_'),
-  getAdminSession: vi.fn(async (_db: unknown, token: string) => {
-    if (token !== 'lh_sess_valid') return null;
-    return {
-      token,
-      staff_id: 'staff-1',
-      expires_at: '2099-12-31T23:59:59.999+09:00',
-      created_at: '2026-01-01T00:00:00.000+09:00',
-    };
-  }),
-  createAdminSession: vi.fn(async () => 'lh_sess_new'),
-  purgeExpiredAdminSessions: vi.fn(async () => {}),
-  revokeAdminSession: vi.fn(async () => {}),
-}));
+const VALID_OPAQUE_TOKEN = 'lhs_' + 'A'.repeat(43);
+
+vi.mock('@line-crm/db', async () => {
+  const actual = await vi.importActual<typeof import('@line-crm/db')>('@line-crm/db');
+  return {
+    ...actual,
+    getStaffByApiKey: vi.fn(async (_db: unknown, token: string) => {
+      if (token !== 'staff-key') return null;
+      return { id: 'staff-1', name: 'Staff One', role: 'admin', api_key: 'staff-key', email: 'staff@example.com', is_active: 1 };
+    }),
+    getStaffById: vi.fn(async (_db: unknown, id: string) => {
+      if (id !== 'staff-1') return null;
+      return { id: 'staff-1', name: 'Staff One', role: 'admin', api_key: 'staff-key', email: 'staff@example.com', is_active: 1 };
+    }),
+    getStaffByNormalizedEmail: vi.fn(async () => []),
+    getAdminSession: vi.fn(async (_db: unknown, token: string) => {
+      if (token !== 'lh_sess_valid') return null;
+      return {
+        token,
+        staff_id: 'staff-1',
+        expires_at: '2099-12-31T23:59:59.999+09:00',
+        created_at: '2026-01-01T00:00:00.000+09:00',
+      };
+    }),
+    createOpaqueAdminSession: vi.fn(async () => ({
+      token: VALID_OPAQUE_TOKEN,
+      expiresAt: Math.floor(Date.now() / 1000) + 604800,
+      createdAt: Math.floor(Date.now() / 1000),
+      sessionId: 'b'.repeat(64),
+    })),
+    getOpaqueAdminSession: vi.fn(async (_db: unknown, token: string) => {
+      if (token !== VALID_OPAQUE_TOKEN) return null;
+      const fp = await actual.hashApiKey('staff-1:staff-key');
+      const now = Math.floor(Date.now() / 1000);
+      return {
+        id_hash: 'b'.repeat(64),
+        staff_id: 'staff-1',
+        credential_fp: fp,
+        role_at_issue: 'admin',
+        auth_method: 'api_key',
+        created_at: now,
+        last_seen_at: now,
+        expires_at: now + 604800,
+        revoked_at: null,
+        user_agent: null,
+        auth_subject: null,
+      };
+    }),
+    purgeExpiredAdminSessions: vi.fn(async () => {}),
+    revokeAdminSession: vi.fn(async () => {}),
+    revokeAdminSessionsForStaff: vi.fn(async () => 2),
+  };
+});
 
 const PAGES = 'https://line-crm-admin.pages.dev';
 const WORKERS = 'https://line-crm-worker.line-crm-api.workers.dev';
@@ -50,7 +80,6 @@ function env(overrides: Partial<Env['Bindings']> = {}): Env['Bindings'] {
   };
 }
 
-// Cross-site production topology with explicit opt-in (the supported case).
 function crossSiteEnv(): Env['Bindings'] {
   return env({ ADMIN_ORIGIN: PAGES, ADMIN_ALLOW_CROSS_SITE: 'true' });
 }
@@ -80,7 +109,7 @@ function cookieFor(res: Response, name: string): string | undefined {
 }
 
 describe('admin login cookie attributes', () => {
-  test('cross-site login sets HttpOnly Secure SameSite=None session + readable CSRF cookie', async () => {
+  test('cross-site login sets HttpOnly Secure SameSite=None opaque session + readable CSRF cookie', async () => {
     const res = await app().request('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ apiKey: 'staff-key' }),
@@ -93,7 +122,8 @@ describe('admin login cookie attributes', () => {
     expect(body.csrfToken).toBeTruthy();
 
     const session = cookieFor(res, 'lh_admin_session') ?? '';
-    expect(session).toContain('lh_admin_session=staff-key');
+    expect(session).toContain(`lh_admin_session=${VALID_OPAQUE_TOKEN}`);
+    expect(session).not.toContain('staff-key');
     expect(session).toContain('HttpOnly');
     expect(session).toContain('Secure');
     expect(session).toContain('SameSite=None');
@@ -101,7 +131,7 @@ describe('admin login cookie attributes', () => {
 
     const csrf = cookieFor(res, 'lh_csrf') ?? '';
     expect(csrf).toContain(`lh_csrf=${body.csrfToken}`);
-    expect(csrf).not.toContain('HttpOnly'); // SPA-readable (double-submit)
+    expect(csrf).not.toContain('HttpOnly');
     expect(csrf).toContain('SameSite=None');
   });
 
@@ -133,7 +163,7 @@ describe('topology guard', () => {
       method: 'POST',
       body: JSON.stringify({ apiKey: 'staff-key' }),
       headers: { 'Content-Type': 'application/json' },
-    }, env({ ADMIN_ORIGIN: PAGES })); // no ADMIN_ALLOW_CROSS_SITE
+    }, env({ ADMIN_ORIGIN: PAGES }));
 
     expect(res.status).toBe(500);
     const body = await res.json() as { success: boolean; error: string };
@@ -144,13 +174,20 @@ describe('topology guard', () => {
 });
 
 describe('protected API access', () => {
-  test('accepts the admin session cookie (GET, no CSRF needed)', async () => {
+  test('accepts the opaque admin session cookie (GET, no CSRF needed)', async () => {
     const res = await app().request('/api/protected', {
-      headers: { Cookie: 'lh_admin_session=staff-key' },
+      headers: { Cookie: `lh_admin_session=${VALID_OPAQUE_TOKEN}` },
     }, crossSiteEnv());
     expect(res.status).toBe(200);
     const body = await res.json() as { data: { id: string } };
     expect(body.data).toMatchObject({ id: 'staff-1', role: 'admin' });
+  });
+
+  test('still accepts legacy raw-key cookies during migration', async () => {
+    const res = await app().request('/api/protected', {
+      headers: { Cookie: 'lh_admin_session=staff-key' },
+    }, crossSiteEnv());
+    expect(res.status).toBe(200);
   });
 
   test('still accepts Bearer tokens for SDK / MCP callers', async () => {
@@ -168,7 +205,6 @@ describe('protected API access', () => {
   });
 
   test('a malformed cookie value yields 401, not a 500', async () => {
-    // `%` is an invalid percent escape — decoding must not throw.
     const res = await app().request('/api/protected', {
       headers: { Cookie: 'lh_admin_session=%; other=%E0%A4%A' },
     }, crossSiteEnv());
@@ -180,7 +216,7 @@ describe('CSRF protection', () => {
   test('cookie-authenticated POST without an X-CSRF-Token is rejected', async () => {
     const res = await app().request('/api/protected', {
       method: 'POST',
-      headers: { Cookie: 'lh_admin_session=staff-key; lh_csrf=token-abc' },
+      headers: { Cookie: `lh_admin_session=${VALID_OPAQUE_TOKEN}; lh_csrf=token-abc` },
     }, crossSiteEnv());
     expect(res.status).toBe(403);
     expect((await res.json() as { error: string }).error).toMatch(/csrf/i);
@@ -190,7 +226,7 @@ describe('CSRF protection', () => {
     const res = await app().request('/api/protected', {
       method: 'POST',
       headers: {
-        Cookie: 'lh_admin_session=staff-key; lh_csrf=token-abc',
+        Cookie: `lh_admin_session=${VALID_OPAQUE_TOKEN}; lh_csrf=token-abc`,
         'X-CSRF-Token': 'token-WRONG',
       },
     }, crossSiteEnv());
@@ -201,7 +237,7 @@ describe('CSRF protection', () => {
     const res = await app().request('/api/protected', {
       method: 'POST',
       headers: {
-        Cookie: 'lh_admin_session=staff-key; lh_csrf=token-abc',
+        Cookie: `lh_admin_session=${VALID_OPAQUE_TOKEN}; lh_csrf=token-abc`,
         'X-CSRF-Token': 'token-abc',
       },
     }, crossSiteEnv());
@@ -217,8 +253,8 @@ describe('CSRF protection', () => {
   });
 });
 
-describe('logout', () => {
-  test('expires both the session and CSRF cookies', async () => {
+describe('logout & logout-all', () => {
+  test('logout expires both the session and CSRF cookies', async () => {
     const res = await app().request('/api/auth/logout', { method: 'POST' }, crossSiteEnv());
     expect(res.status).toBe(200);
     const session = cookieFor(res, 'lh_admin_session') ?? '';
@@ -226,22 +262,37 @@ describe('logout', () => {
     expect(session).toContain('Max-Age=0');
     expect(csrf).toContain('Max-Age=0');
   });
+
+  test('logout-all revokes all sessions for the authenticated user', async () => {
+    const res = await app().request('/api/auth/logout-all', {
+      method: 'POST',
+      headers: {
+        Cookie: `lh_admin_session=${VALID_OPAQUE_TOKEN}; lh_csrf=token-abc`,
+        'X-CSRF-Token': 'token-abc',
+      },
+    }, crossSiteEnv());
+    expect(res.status).toBe(200);
+    const body = await res.json() as { success: boolean; data: { revoked: number } };
+    expect(body.data.revoked).toBe(2);
+    expect(cookieFor(res, 'lh_admin_session') ?? '').toContain('Max-Age=0');
+  });
 });
 
 describe('session endpoint', () => {
-  test('returns the staff identity and a CSRF token', async () => {
+  test('returns the staff identity without leaking internal sessionId', async () => {
     const res = await app().request('/api/auth/session', {
-      headers: { Cookie: 'lh_admin_session=staff-key; lh_csrf=token-abc' },
+      headers: { Cookie: `lh_admin_session=${VALID_OPAQUE_TOKEN}; lh_csrf=token-abc` },
     }, crossSiteEnv());
     expect(res.status).toBe(200);
-    const body = await res.json() as { data: { id: string }; csrfToken: string };
-    expect(body.data).toMatchObject({ id: 'staff-1' });
+    const body = await res.json() as { data: Record<string, unknown>; csrfToken: string };
+    expect(body.data).toMatchObject({ id: 'staff-1', authMethod: 'api_key' });
+    expect(body.data.sessionId).toBeUndefined();
     expect(body.csrfToken).toBe('token-abc');
   });
 
   test('mints and sets a CSRF cookie when none is present', async () => {
     const res = await app().request('/api/auth/session', {
-      headers: { Cookie: 'lh_admin_session=staff-key' },
+      headers: { Cookie: `lh_admin_session=${VALID_OPAQUE_TOKEN}` },
     }, crossSiteEnv());
     expect(res.status).toBe(200);
     const body = await res.json() as { csrfToken: string };
@@ -259,10 +310,17 @@ describe('mobile session tokens', () => {
     }, crossSiteEnv());
     expect(res.status).toBe(200);
     const body = await res.json() as { sessionToken: string };
-    expect(body.sessionToken).toBe('lh_sess_new');
+    expect(body.sessionToken).toBe(VALID_OPAQUE_TOKEN);
   });
 
-  test('Bearer with session token authenticates', async () => {
+  test('Bearer with opaque session token authenticates', async () => {
+    const res = await app().request('/api/protected', {
+      headers: { Authorization: `Bearer ${VALID_OPAQUE_TOKEN}` },
+    }, crossSiteEnv());
+    expect(res.status).toBe(200);
+  });
+
+  test('Bearer with legacy mobile session token still authenticates', async () => {
     const res = await app().request('/api/protected', {
       headers: { Authorization: 'Bearer lh_sess_valid' },
     }, crossSiteEnv());
@@ -273,7 +331,7 @@ describe('mobile session tokens', () => {
 describe('CORS allowed / blocked origins', () => {
   test('allowlisted admin origin is echoed back', async () => {
     const res = await app().request('/api/protected', {
-      headers: { Origin: PAGES, Cookie: 'lh_admin_session=staff-key' },
+      headers: { Origin: PAGES, Cookie: `lh_admin_session=${VALID_OPAQUE_TOKEN}` },
     }, crossSiteEnv());
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe(PAGES);
     expect(res.headers.get('Access-Control-Allow-Credentials')).toBe('true');
@@ -281,7 +339,7 @@ describe('CORS allowed / blocked origins', () => {
 
   test('unknown origin gets no Access-Control-Allow-Origin header', async () => {
     const res = await app().request('/api/protected', {
-      headers: { Origin: 'https://evil.example.com', Cookie: 'lh_admin_session=staff-key' },
+      headers: { Origin: 'https://evil.example.com', Cookie: `lh_admin_session=${VALID_OPAQUE_TOKEN}` },
     }, crossSiteEnv());
     expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
   });

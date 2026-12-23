@@ -8,6 +8,9 @@ import {
   getRandomPoolAccount,
   getPoolAccounts,
   getEntryRouteByRefCode,
+  purgeExpiredAdminSessions,
+  purgeWebauthnChallenges,
+  purgeExpiredOAuthStates,
 } from '@line-crm/db';
 import { processStepDeliveries } from './services/step-delivery.js';
 import { processScheduledBroadcasts, processQueuedBroadcasts } from './services/broadcast.js';
@@ -24,7 +27,7 @@ import { purgeExpiredChatPdfs } from './services/chat-pdf-storage.js';
 import { sendEventBookingNotification } from './services/event-booking-notifier.js';
 import { sendBookingNotification } from './services/booking-notifier.js';
 import { DEFAULT_ACCOUNT_SETTINGS } from './services/booking-types.js';
-import { authMiddleware } from './middleware/auth.js';
+import { authMiddleware, type AuthenticatedStaff } from './middleware/auth.js';
 import { rateLimitMiddleware } from './middleware/rate-limit.js';
 import { webhook } from './routes/webhook.js';
 import { webPush } from './routes/web-push.js';
@@ -70,6 +73,8 @@ import { accountSettings } from './routes/account-settings.js';
 import { setup } from './routes/setup.js';
 import { autoReplies } from './routes/auto-replies.js';
 import { adminAuth } from './routes/admin-auth.js';
+import { adminAccess } from './routes/admin-access.js';
+import { adminPasskeys } from './routes/admin-passkeys.js';
 import { resolveCorsOrigin } from './middleware/admin-auth-config.js';
 import booking from './routes/booking.js';
 import events from './routes/events.js';
@@ -106,6 +111,19 @@ export type Env = {
     ADMIN_ORIGIN?: string;          // Comma-separated admin web origin allowlist for credentialed CORS
     ADMIN_COOKIE_SAMESITE?: string; // Optional override: 'Strict' | 'Lax' | 'None'
     ADMIN_ALLOW_CROSS_SITE?: string; // 'true' opts into SameSite=None cross-site cookies
+    ADMIN_SESSION_TTL_SECONDS?: string; // Optional session TTL override (default 7d, max 30d)
+    // Direct Google OAuth 2.0 login (optional; enabled when both ID & secret are set):
+    GOOGLE_OAUTH_CLIENT_ID?: string;
+    GOOGLE_OAUTH_CLIENT_SECRET?: string;
+    GOOGLE_OAUTH_REDIRECT_URI?: string;
+    GOOGLE_OWNER_EMAILS?: string;
+    // Cloudflare Access login (optional; upstream-compatible):
+    ACCESS_TEAM_DOMAIN?: string;
+    ACCESS_AUD?: string;
+    ACCESS_OWNER_EMAILS?: string;
+    // WebAuthn / Passkey login (enabled automatically when HTTPS ADMIN_ORIGIN is set):
+    WEBAUTHN_RP_ID?: string;
+    WEBAUTHN_ENABLED?: string;
     X_HARNESS_URL?: string;  // Optional: X Harness API URL for account linking
     IG_HARNESS_URL?: string;  // Optional: IG Harness API URL for cross-platform linking
     IG_HARNESS_LINK_SECRET?: string;  // Shared secret for IG Harness link-line webhook
@@ -131,7 +149,7 @@ export type Env = {
     CHAT_PDF_TTL_DAYS?: string;
   };
   Variables: {
-    staff: { id: string; name: string; role: 'owner' | 'admin' | 'staff' };
+    staff: AuthenticatedStaff;
   };
 };
 
@@ -200,6 +218,8 @@ app.route('/', files);
 app.route('/', setup);
 app.route('/', autoReplies);
 app.route('/', adminAuth);
+app.route('/', adminAccess);
+app.route('/', adminPasskeys);
 app.route('/', trafficPools);
 app.route('/', booking);
 app.route('/', events);
@@ -687,6 +707,14 @@ async function scheduled(
       }
     } catch (e) {
       console.error('chat-pdf-purge error:', e);
+    }
+
+    try {
+      await purgeExpiredAdminSessions(env.DB);
+      await purgeWebauthnChallenges(env.DB);
+      await purgeExpiredOAuthStates(env.DB);
+    } catch (e) {
+      console.error('auth-cleanup error:', e);
     }
   }
 

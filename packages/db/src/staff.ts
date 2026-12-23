@@ -32,6 +32,32 @@ function generateApiKey(): string {
   return `lh_${hex}`;
 }
 
+export async function hashApiKey(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function staffCredentialFingerprint(member: StaffMember): Promise<string | null> {
+  if (!member.api_key) return null;
+  return hashApiKey(`${member.id}:${member.api_key}`);
+}
+
+export async function getStaffByNormalizedEmail(
+  db: D1Database,
+  email: string,
+): Promise<StaffMember[]> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return [];
+  const result = await db
+    .prepare('SELECT * FROM staff_members WHERE lower(trim(email)) = ? LIMIT 2')
+    .bind(normalized)
+    .all<StaffMember>();
+  return result.results;
+}
+
 export async function getStaffByApiKey(
   db: D1Database,
   apiKey: string,

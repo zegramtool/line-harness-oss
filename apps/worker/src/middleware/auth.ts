@@ -2,12 +2,22 @@ import type { Context, Next } from 'hono';
 import {
   getStaffByApiKey,
   getStaffById,
+  getStaffByNormalizedEmail,
   getAdminSession,
-  isAdminSessionToken,
+  getOpaqueAdminSession,
+  createOpaqueAdminSession,
+  isLegacyAdminSessionToken,
+  isOpaqueAdminSessionToken,
   revokeAdminSession,
+  hashApiKey,
+  staffCredentialFingerprint,
+  adminSessionTtl,
+  type AdminSessionAuthMethod,
 } from '@line-crm/db';
 import type { Env } from '../index.js';
-import type { AdminSameSite } from './admin-auth-config.js';
+import { resolveAdminAuthConfig, type AdminSameSite } from './admin-auth-config.js';
+import { accessConfig, accessOwnerAllowed, type AccessEnv } from '../lib/access-jwt.js';
+import { googleOwnerAllowed, type GoogleAuthEnv } from '../lib/google-auth.js';
 
 export const ADMIN_AUTH_COOKIE = 'lh_admin_session';
 export const CSRF_COOKIE = 'lh_csrf';
@@ -17,6 +27,22 @@ export const CSRF_HEADER = 'x-csrf-token';
 const SESSION_MAX_AGE = 604800;
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+async function timingSafeEqualString(a: string | undefined, b: string | undefined): Promise<boolean> {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const enc = new TextEncoder();
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  const ba = new Uint8Array(da);
+  const bb = new Uint8Array(db);
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) {
+    diff |= ba[i] ^ bb[i];
+  }
+  return diff === 0;
+}
 
 /**
  * decodeURIComponent throws on malformed percent escapes (e.g. `%`). Cookie
@@ -42,13 +68,13 @@ function parseCookieHeader(cookieHeader: string | undefined): Record<string, str
   return cookies;
 }
 
-function bearerToken(c: Context<Env>): string | null {
+export function bearerToken(c: Context<Env>): string | null {
   const authHeader = c.req.header('Authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   return authHeader.slice('Bearer '.length);
 }
 
-function cookieToken(c: Context<Env>): string | null {
+export function cookieToken(c: Context<Env>): string | null {
   return parseCookieHeader(c.req.header('Cookie'))[ADMIN_AUTH_COOKIE] || null;
 }
 
@@ -69,9 +95,13 @@ function buildCookie(
   return parts.join('; ');
 }
 
-/** HttpOnly session cookie carrying the API token. */
-export function adminSessionCookie(token: string, sameSite: AdminSameSite): string {
-  return buildCookie(ADMIN_AUTH_COOKIE, token, sameSite, SESSION_MAX_AGE, true);
+/** HttpOnly session cookie carrying the opaque session token. */
+export function adminSessionCookie(
+  token: string,
+  sameSite: AdminSameSite,
+  maxAge = SESSION_MAX_AGE,
+): string {
+  return buildCookie(ADMIN_AUTH_COOKIE, token, sameSite, maxAge, true);
 }
 
 /**
@@ -94,7 +124,157 @@ export type AuthenticatedStaff = {
   id: string;
   name: string;
   role: 'owner' | 'admin' | 'staff';
+  authMethod?: AdminSessionAuthMethod;
+  sessionId?: string;
+  sessionCreatedAt?: number;
 };
+
+/** Public profile deliberately excludes internal session identifiers. */
+export function publicStaffProfile(staff: AuthenticatedStaff) {
+  return {
+    id: staff.id,
+    name: staff.name,
+    role: staff.role,
+    ...(staff.authMethod ? { authMethod: staff.authMethod } : {}),
+  };
+}
+
+export async function accessCredentialFingerprint(
+  env: AccessEnv,
+  email: string,
+  staffFingerprint = 'env-owner',
+): Promise<string> {
+  return hashApiKey(JSON.stringify(['access', accessConfig(env), email, staffFingerprint]));
+}
+
+export async function googleCredentialFingerprint(
+  email: string,
+  staffFingerprint = 'env-owner',
+): Promise<string> {
+  return hashApiKey(JSON.stringify(['google-v1', email.trim().toLowerCase(), staffFingerprint]));
+}
+
+export async function issueOpaqueAdminSession(
+  c: Context<Env>,
+  staff: Pick<AuthenticatedStaff, 'id' | 'name' | 'role'>,
+  fingerprint: string,
+  authMethod: AdminSessionAuthMethod,
+  options: { subject?: string; maxTtl?: number } = {},
+): Promise<{ staff: AuthenticatedStaff; sessionToken: string; expiresAt: number }> {
+  const config = resolveAdminAuthConfig(c.env, { requestOrigin: new URL(c.req.url).origin });
+  if (config.misconfigured) {
+    throw new Error(config.misconfigured);
+  }
+  const ttl = Math.min(
+    adminSessionTtl(c.env.ADMIN_SESSION_TTL_SECONDS),
+    options.maxTtl ?? 2_592_000,
+  );
+  if (ttl <= 0) {
+    throw new Error('Identity expired');
+  }
+  const session = await createOpaqueAdminSession(c.env.DB, {
+    staffId: staff.id,
+    role: staff.role,
+    credentialFp: fingerprint,
+    authMethod,
+    ttlSeconds: ttl,
+    userAgent: c.req.header('User-Agent'),
+    authSubject: options.subject,
+  });
+  c.header(
+    'Set-Cookie',
+    adminSessionCookie(session.token, config.sameSite, session.expiresAt - session.createdAt),
+    { append: true },
+  );
+  return {
+    staff: {
+      id: staff.id,
+      name: staff.name,
+      role: staff.role,
+      authMethod,
+      sessionId: session.sessionId,
+      sessionCreatedAt: session.createdAt,
+    },
+    sessionToken: session.token,
+    expiresAt: session.expiresAt,
+  };
+}
+
+async function authenticateOpaqueSession(
+  c: Context<Env>,
+  token: string,
+): Promise<AuthenticatedStaff | null> {
+  const session = await getOpaqueAdminSession(c.env.DB, token);
+  if (!session) return null;
+
+  if (session.staff_id === 'env-owner') {
+    if (!c.env.API_KEY) return null;
+
+    if (session.auth_method === 'access') {
+      const email = session.auth_subject;
+      if (!email || !accessOwnerAllowed(c.env, email)) return null;
+      const matches = await getStaffByNormalizedEmail(c.env.DB, email);
+      if (matches.length > 0) return null;
+      const expectedFp = await accessCredentialFingerprint(c.env, email);
+      if (session.credential_fp !== expectedFp) return null;
+    } else if (session.auth_method === 'google') {
+      const email = session.auth_subject;
+      if (!email || !googleOwnerAllowed(c.env as GoogleAuthEnv, email)) return null;
+      const matches = await getStaffByNormalizedEmail(c.env.DB, email);
+      if (matches.length > 0) return null;
+      const expectedFp = await googleCredentialFingerprint(email);
+      if (session.credential_fp !== expectedFp) return null;
+    } else if (session.auth_method === 'api_key') {
+      const currentFp = await hashApiKey(c.env.API_KEY);
+      const legacyFp = c.env.LEGACY_API_KEY ? await hashApiKey(c.env.LEGACY_API_KEY) : null;
+      if (session.credential_fp !== currentFp && session.credential_fp !== legacyFp) {
+        return null;
+      }
+    }
+    // passkey for env-owner stays valid as long as API_KEY is configured
+
+    return {
+      id: 'env-owner',
+      name: 'Owner',
+      role: 'owner',
+      authMethod: session.auth_method,
+      sessionId: session.id_hash,
+      sessionCreatedAt: session.created_at,
+    };
+  }
+
+  const staff = await getStaffById(c.env.DB, session.staff_id);
+  if (!staff || staff.is_active !== 1 || staff.role !== session.role_at_issue) {
+    await revokeAdminSession(c.env.DB, token);
+    return null;
+  }
+
+  const staffFp = await staffCredentialFingerprint(staff);
+  if (!staffFp) return null;
+
+  if (session.auth_method === 'access') {
+    const email = session.auth_subject;
+    if (!email || (staff.email?.trim().toLowerCase() ?? '') !== email) return null;
+    const expectedFp = await accessCredentialFingerprint(c.env, email, staffFp);
+    if (session.credential_fp !== expectedFp) return null;
+  } else if (session.auth_method === 'google') {
+    const email = session.auth_subject;
+    if (!email || (staff.email?.trim().toLowerCase() ?? '') !== email) return null;
+    const expectedFp = await googleCredentialFingerprint(email, staffFp);
+    if (session.credential_fp !== expectedFp) return null;
+  } else if (session.credential_fp !== staffFp) {
+    return null;
+  }
+
+  return {
+    id: staff.id,
+    name: staff.name,
+    role: staff.role,
+    authMethod: session.auth_method,
+    sessionId: session.id_hash,
+    sessionCreatedAt: session.created_at,
+  };
+}
 
 /**
  * Resolve a token (from a Bearer header or the session cookie) to a staff
@@ -107,18 +287,22 @@ export async function authenticateApiToken(
 ): Promise<AuthenticatedStaff | null> {
   if (!token) return null;
 
-  if (isAdminSessionToken(token)) {
+  if (isOpaqueAdminSessionToken(token)) {
+    return authenticateOpaqueSession(c, token);
+  }
+
+  if (isLegacyAdminSessionToken(token)) {
     const session = await getAdminSession(c.env.DB, token);
     if (!session) return null;
     if (session.staff_id === 'env-owner') {
-      return { id: 'env-owner', name: 'Owner', role: 'owner' };
+      return { id: 'env-owner', name: 'Owner', role: 'owner', authMethod: 'api_key' };
     }
     const staff = await getStaffById(c.env.DB, session.staff_id);
     if (!staff || staff.is_active !== 1) {
       await revokeAdminSession(c.env.DB, token);
       return null;
     }
-    return { id: staff.id, name: staff.name, role: staff.role };
+    return { id: staff.id, name: staff.name, role: staff.role, authMethod: 'api_key' };
   }
 
   const staff = await getStaffByApiKey(c.env.DB, token);
@@ -127,19 +311,15 @@ export async function authenticateApiToken(
   }
 
   // Fallback: env API_KEY acts as owner (current rotation slot)
-  if (token === c.env.API_KEY) {
+  if (await timingSafeEqualString(token, c.env.API_KEY)) {
     return { id: 'env-owner', name: 'Owner', role: 'owner' };
   }
 
   // Legacy fallback: LEGACY_API_KEY accepted during rotation grace period.
-  // Same-value guard: if both env vars are set to the same secret, the primary
-  // check above already accepts it; this branch must skip to avoid false
-  // LEGACY counters. Logs accept_via=LEGACY_API_KEY so operators can confirm
-  // zero legacy usage before deleting the secret.
   if (
     c.env.LEGACY_API_KEY &&
-    c.env.LEGACY_API_KEY !== c.env.API_KEY &&
-    token === c.env.LEGACY_API_KEY
+    !(await timingSafeEqualString(c.env.LEGACY_API_KEY, c.env.API_KEY)) &&
+    (await timingSafeEqualString(token, c.env.LEGACY_API_KEY))
   ) {
     console.log('[auth] accept_via=LEGACY_API_KEY');
     return { id: 'env-owner', name: 'Owner', role: 'owner' };
@@ -152,12 +332,7 @@ export async function authMiddleware(c: Context<Env>, next: Next): Promise<Respo
   // Skip auth for the LINE webhook endpoint — it uses signature verification instead
   // Skip auth for OpenAPI docs — public documentation
   const path = new URL(c.req.url).pathname;
-  // LIFF / admin の SPA アセットは Authorization ヘッダなしで HTML を取りに
-  // くる。Worker は API 以外のパスを ASSETS バインディングから配信するので、
-  // /api/ で始まらないパスは認証 skip して static asset として返す。
-  // (admin は別ホスト、Worker の non-API path はすべて LIFF/SPA 経由)
   if (!path.startsWith('/api/')) {
-    // ただし内部用エンドポイント (/webhook, /auth, /setup) は元の skip 判定に任せる
     if (
       path !== '/webhook' &&
       !path.startsWith('/auth/') &&
@@ -183,16 +358,16 @@ export async function authMiddleware(c: Context<Env>, next: Next): Promise<Respo
     path.startsWith('/images/') ||
     path.startsWith('/files/') ||
     path.startsWith('/pdf/') ||
-    // 画像 src として <img> 経由でブラウザが取得するため (Authorization ヘッダ不可)。
-    // R2 key 内に group_id / page_id (UUID) が含まれるので推測困難。draft 画像も
-    // 最終的に LINE 上で公開されるため機密性は低い。
     path.startsWith('/api/rich-menu-images/') ||
-    // LINE 上 rich menu 画像 proxy (Authorization ヘッダなしで <img src> 経由表示)
     path.match(/^\/api\/rich-menu-groups\/external\/[^/]+\/image$/) ||
     path.startsWith('/api/liff/') ||
-    // Admin login/logout — issue/clear the session cookie before auth exists.
+    // Admin login/logout & public identity auth endpoints
+    path === '/api/auth/methods' ||
     path === '/api/auth/login' ||
     path === '/api/auth/logout' ||
+    path === '/api/auth/google/exchange' ||
+    path === '/api/auth/passkeys/login/options' ||
+    path === '/api/auth/passkeys/login/verify' ||
     path.startsWith('/auth/') ||
     path === '/setup' ||
     path === '/api/integrations/stripe/webhook' ||
@@ -217,9 +392,8 @@ export async function authMiddleware(c: Context<Env>, next: Next): Promise<Respo
   }
 
   // CSRF protection applies ONLY to cookie-authenticated, state-changing
-  // requests. Bearer callers (SDK/MCP) cannot be driven cross-site by a
-  // browser (an attacker cannot set the Authorization header), so they are
-  // exempt. Safe methods (GET/HEAD/OPTIONS) never mutate, so they are exempt.
+  // requests. Bearer callers (SDK/MCP/mobile Bearer) cannot be driven
+  // cross-site by a browser, so they are exempt.
   if (!bearer && cookie && !SAFE_METHODS.has(c.req.method.toUpperCase())) {
     const header = c.req.header(CSRF_HEADER);
     const expected = csrfTokenFromCookie(c);
